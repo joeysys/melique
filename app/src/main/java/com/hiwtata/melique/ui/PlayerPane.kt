@@ -32,7 +32,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -180,6 +183,13 @@ fun PlayerPane(
     }
     val accent = visual?.accent ?: Color(0xFF8A7564)
     val queueThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+    val queueBottomExclusion = with(androidx.compose.ui.platform.LocalDensity.current) {
+        val inset = maxOf(
+            WindowInsets.systemGestures.getBottom(this),
+            WindowInsets.navigationBars.getBottom(this),
+        )
+        inset.coerceAtLeast(48.dp.roundToPx()).toFloat()
+    }
     Box(
         modifier
             .fillMaxSize()
@@ -190,6 +200,7 @@ fun PlayerPane(
             .consumeTouches()
             .queueReveal(
                 enabled = !gestureLocked && !motionBusy && !queueReady,
+                bottomExclusion = queueBottomExclusion,
                 onMove = { dy ->
                     queueShift = (rootHeight + dy).coerceIn(0f, rootHeight)
                     queueShown = true
@@ -1051,18 +1062,21 @@ private const val HINT_KEEP = "keep"
 
 private fun Modifier.queueReveal(
     enabled: Boolean,
+    bottomExclusion: Float,
     onMove: (dy: Float) -> Unit,
     onSettle: (dy: Float, vy: Float) -> Unit,
 ): Modifier = composed {
     val enabledState = rememberUpdatedState(enabled)
+    val exclusionState = rememberUpdatedState(bottomExclusion)
     val moveState = rememberUpdatedState(onMove)
     val settleState = rememberUpdatedState(onSettle)
     pointerInput(Unit) {
         val slop = 16.dp.toPx()
         coroutineScope {
             while (true) {
-                val down = awaitPointerEventScope { awaitFirstDown(requireUnconsumed = true) }
-                if (!enabledState.value) {
+                val down = awaitPointerEventScope { awaitFirstDown() }
+                val inSystemGesture = down.position.y >= size.height - exclusionState.value
+                if (!enabledState.value || inSystemGesture) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -1071,6 +1085,7 @@ private fun Modifier.queueReveal(
                     }
                     continue
                 }
+                down.consume()
                 var total = Offset.Zero
                 var tracking = false
                 val tracker = VelocityTracker()
