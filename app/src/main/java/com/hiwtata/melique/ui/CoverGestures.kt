@@ -67,3 +67,12 @@ fun shouldOpenQueue(dy: Float, vy: Float, threshold: Float, fling: Float = 1200f
         else -> dy <= -threshold
     }
 }
+
+/** Downward drag closes the queue. An upward fling cancels the close. */
+fun shouldCloseQueue(dy: Float, vy: Float, threshold: Float, fling: Float = 1200f): Boolean {
+    return when {
+        vy >= fling -> true
+        vy <= -fling -> false
+        else -> dy >= threshold
+    }
+}

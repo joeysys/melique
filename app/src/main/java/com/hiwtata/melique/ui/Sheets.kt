@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,10 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -37,17 +41,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.hypot
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hiwtata.melique.data.Disposition
 import com.hiwtata.melique.data.QueueMode
@@ -245,6 +262,9 @@ fun QueueSheet(
     onDismiss: () -> Unit,
     interactive: Boolean = true,
     scrimAlpha: Float = 0.46f,
+    dragOffset: () -> Float = { 0f },
+    onDragBy: ((Float) -> Unit)? = null,
+    onDragEnd: ((Float) -> Unit)? = null,
 ) {
     val queue by vm.queue.collectAsStateWithLifecycle()
     val index by vm.queueIndex.collectAsStateWithLifecycle()
@@ -254,12 +274,18 @@ fun QueueSheet(
     LaunchedEffect(Unit) {
         if (index in queue.indices) listState.scrollToItem(index)
     }
+    val window = LocalConfiguration.current
+    val landscape = isPlayerLandscape(window.screenWidthDp.toFloat(), window.screenHeightDp.toFloat())
     SheetFrame(
         title = title.ifBlank { stringResource(R.string.play_queue) },
         onDismiss = onDismiss,
         interactive = interactive,
         slideIn = false,
         scrimAlpha = scrimAlpha,
+        heightFraction = if (landscape) 1f else 0.74f,
+        dragOffset = dragOffset,
+        onDragBy = onDragBy,
+        onDragEnd = onDragEnd,
     ) {
         if (queue.isEmpty()) {
             Text(stringResource(R.string.queue_empty), color = Faint)
@@ -352,11 +378,51 @@ private fun SheetFrame(
     surface: Color = Card,
     titleColor: Color = Paper,
     hint: Color = Color.White.copy(alpha = 0.2f),
+    dragOffset: () -> Float = { 0f },
+    onDragBy: ((Float) -> Unit)? = null,
+    onDragEnd: ((Float) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val rise = remember { Animatable(if (slideIn) 1f else 0f) }
     LaunchedEffect(slideIn) {
         if (slideIn) rise.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+    }
+    val canDrag = interactive && onDragBy != null && onDragEnd != null
+    val dragByState = rememberUpdatedState(onDragBy)
+    val dragEndState = rememberUpdatedState(onDragEnd)
+    val offsetState = rememberUpdatedState(dragOffset)
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val by = dragByState.value ?: return Offset.Zero
+                val pulled = offsetState.value.invoke()
+                if (available.y < 0f && pulled > 0f) {
+                    val consumed = available.y.coerceAtLeast(-pulled)
+                    by(consumed)
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val by = dragByState.value ?: return Offset.Zero
+                if (available.y > 0f) {
+                    by(available.y)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val end = dragEndState.value ?: return Velocity.Zero
+                val pulled = offsetState.value.invoke()
+                if (pulled > 0f || available.y > 0f) {
+                    end(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
     }
     Box(Modifier.fillMaxSize().graphicsLayer { translationY = rise.value * size.height }) {
         Box(
@@ -371,32 +437,83 @@ private fun SheetFrame(
                 )
                 .then(if (interactive) Modifier.clickable(onClick = onDismiss) else Modifier),
         )
+        val fillHeight = heightFraction >= 1f
+        val topRadius = if (fillHeight) 0.dp else 22.dp
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(heightFraction)
-                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .clip(RoundedCornerShape(topStart = topRadius, topEnd = topRadius))
                 .background(surface)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 )
-                .navigationBarsPadding()
+                .then(if (canDrag) Modifier.nestedScroll(connection) else Modifier)
+                .then(if (fillHeight) Modifier.safeDrawingPadding() else Modifier.navigationBarsPadding())
                 .padding(horizontal = 22.dp, vertical = 16.dp),
         ) {
-            Box(
+            Column(
                 Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(hint),
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(title, color = titleColor, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(12.dp))
+                    .fillMaxWidth()
+                    .sheetHeaderDrag(enabled = canDrag, onDragBy = { dragByState.value?.invoke(it) }, onDragEnd = { dragEndState.value?.invoke(it) }),
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(hint),
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(title, color = titleColor, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(12.dp))
+            }
             content()
+        }
+    }
+}
+
+private fun Modifier.sheetHeaderDrag(
+    enabled: Boolean,
+    onDragBy: (Float) -> Unit,
+    onDragEnd: (Float) -> Unit,
+): Modifier = composed {
+    val enabledState = rememberUpdatedState(enabled)
+    val dragByState = rememberUpdatedState(onDragBy)
+    val dragEndState = rememberUpdatedState(onDragEnd)
+    pointerInput(Unit) {
+        val slop = 16.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (!enabledState.value) return@awaitEachGesture
+            var total = Offset.Zero
+            var tracking = false
+            val tracker = VelocityTracker()
+            tracker.addPointerInputChange(down)
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                tracker.addPointerInputChange(change)
+                if (!change.pressed) break
+                val delta = change.positionChange()
+                total += delta
+                if (!tracking) {
+                    if (hypot(total.x.toDouble(), total.y.toDouble()) < slop) continue
+                    tracking = total.y > 0f && abs(total.y) > abs(total.x)
+                    if (!tracking) break
+                    dragByState.value(total.y)
+                    change.consume()
+                    continue
+                }
+                dragByState.value(delta.y)
+                change.consume()
+            }
+            if (tracking) {
+                dragEndState.value(tracker.calculateVelocity().y)
+            }
         }
     }
 }

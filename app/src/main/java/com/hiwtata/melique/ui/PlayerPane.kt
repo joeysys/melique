@@ -23,19 +23,25 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -100,9 +106,11 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -117,7 +125,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.hiwtata.melique.ui.theme.Faint
 import com.hiwtata.melique.ui.theme.KeepTone
-import com.hiwtata.melique.ui.theme.Muted
 import com.hiwtata.melique.ui.theme.LocalLibraryColors
 import com.hiwtata.melique.ui.theme.Paper
 import com.hiwtata.melique.ui.theme.PendingTone
@@ -181,8 +188,9 @@ fun PlayerPane(
         }
     }
     val accent = visual?.accent ?: Color(0xFF8A7564)
-    val queueThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
-    val queueBottomExclusion = with(androidx.compose.ui.platform.LocalDensity.current) {
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 72.dp.toPx() }
+    val queueBottomExclusion = with(density) {
         val inset = maxOf(
             WindowInsets.systemGestures.getBottom(this),
             WindowInsets.navigationBars.getBottom(this),
@@ -208,7 +216,7 @@ fun PlayerPane(
                     val from = (rootHeight + dy).coerceIn(0f, rootHeight)
                     scope.launch {
                         motionBusy = true
-                        val open = shouldOpenQueue(dy, vy, queueThreshold)
+                        val open = shouldOpenQueue(dy, vy, swipeThreshold)
                         glide(from, if (open) 0f else rootHeight, vy) { queueShift = it }
                         queueShown = open
                         queueReady = open
@@ -219,485 +227,310 @@ fun PlayerPane(
             .background(accent.shade(0.45f)),
     ) {
         Backdrop(visual)
-        Column(
+        BoxWithConstraints(
             Modifier
-                .align(Alignment.Center)
-                .widthIn(max = 560.dp)
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = {
-                    scope.launch {
-                        motionBusy = true
-                        glide(playerShift, rootHeight, 0f) { playerShift = it }
-                        vm.closePlayer()
-                        motionBusy = false
+            val landscape = isPlayerLandscape(maxWidth.value, maxHeight.value)
+            val onCoverMove: (CoverDrag) -> Unit = { drag ->
+                gestureHint = gestureCaption(
+                    context,
+                    drag,
+                    selecting = selecting,
+                    confirming = deleteGesture != null,
+                    kept = mark == Disposition.KEEP,
+                )
+                when (drag.axis) {
+                    CoverAxis.Horizontal -> {
+                        coverShiftX = drag.dx
+                        coverShiftY = 0f
+                        playerShift = 0f
                     }
-                }) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.collapse), tint = Paper)
+                    CoverAxis.Vertical -> {
+                        coverShiftX = 0f
+                        when {
+                            drag.dy > 0f && deleteGesture == null -> {
+                                playerShift = drag.dy
+                                coverShiftY = 0f
+                            }
+                            drag.dy < 0f && deleteGesture == null && !selecting -> {
+                                queueShift = (rootHeight + drag.dy).coerceIn(0f, rootHeight)
+                                queueShown = true
+                                coverShiftY = 0f
+                                playerShift = 0f
+                            }
+                            else -> {
+                                coverShiftY = drag.dy
+                                playerShift = 0f
+                            }
+                        }
+                    }
+                    null -> Unit
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = vm::toggleSelecting) {
-                    if (selecting) {
-                        Box(
-                            Modifier.size(36.dp).background(Color.White, CircleShape),
-                            contentAlignment = Alignment.Center,
+            }
+            val onCoverSettle: (CoverDrag) -> Unit = { drag ->
+                val confirmingNow = deleteGesture != null
+                val selectingNow = selecting
+                val keptNow = mark == Disposition.KEEP
+                val canForward = confirmingNow || vm.neighborSong(true) != null
+                val canBack = confirmingNow || vm.neighborSong(false) != null
+                val fromX = coverShiftX
+                val fromY = coverShiftY
+                val fromPlayer = playerShift
+                val fromQueue = queueShift
+                scope.launch {
+                    motionBusy = true
+                    followRelease(
+                        drag = drag,
+                        threshold = swipeThreshold,
+                        coverWidth = coverWidth,
+                        rootHeight = rootHeight,
+                        selecting = selectingNow,
+                        confirming = confirmingNow,
+                        kept = keptNow,
+                        canForward = canForward,
+                        canBack = canBack,
+                        fromX = fromX,
+                        fromY = fromY,
+                        fromPlayer = fromPlayer,
+                        fromQueue = fromQueue,
+                        writeX = { coverShiftX = it },
+                        writeY = { coverShiftY = it },
+                        writePlayer = { playerShift = it },
+                        writeQueue = { queueShift = it },
+                        onAction = { action ->
+                            if (action != CoverAction.Ignore) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            vm.cover(action)
+                        },
+                        onHandoff = { forward ->
+                            if (forward && nextVisual != null) {
+                                previousVisual = visual
+                                visual = nextVisual
+                            } else if (!forward && deleteGesture != null) {
+                                if (successorVisual != null) {
+                                    nextVisual = visual
+                                    visual = successorVisual
+                                }
+                            } else if (!forward && previousVisual != null) {
+                                nextVisual = visual
+                                visual = previousVisual
+                            }
+                        },
+                        onQueue = { open ->
+                            queueShown = open
+                            queueReady = open
+                        },
+                    )
+                    gestureHint = null
+                    motionBusy = false
+                }
+            }
+            val onCoverLong: () -> Unit = onLong@{
+                if (!selecting || deleteGesture != null || motionBusy) return@onLong
+                val keeping = song ?: return@onLong
+                scope.launch {
+                    motionBusy = true
+                    vm.markSong(keeping, Disposition.KEEP)
+                    gestureHint = HINT_KEEP
+                    delay(480)
+                    gestureHint = null
+                    if (vm.neighborSong(true) != null) {
+                        slideTrack(coverShiftX, coverWidth, forward = true, velocity = -coverWidth * 5f, write = { coverShiftX = it }) {
+                            if (nextVisual != null) {
+                                previousVisual = visual
+                                visual = nextVisual
+                            }
+                            vm.cover(CoverAction.Next)
+                        }
+                    }
+                    motionBusy = false
+                }
+            }
+            fun skipTrack(forward: Boolean) {
+                if (motionBusy) return
+                scope.launch {
+                    motionBusy = true
+                    if (vm.neighborSong(forward) != null) {
+                        slideTrack(
+                            coverShiftX,
+                            coverWidth,
+                            forward = forward,
+                            velocity = if (forward) -coverWidth * 5f else coverWidth * 5f,
+                            write = { coverShiftX = it },
                         ) {
-                            Icon(
-                                Icons.Outlined.Swipe,
-                                contentDescription = stringResource(R.string.leave_select),
-                                tint = Color(0xFF141311),
-                                modifier = Modifier.size(22.dp),
-                            )
+                            if (forward && nextVisual != null) {
+                                previousVisual = visual
+                                visual = nextVisual
+                            } else if (!forward && previousVisual != null) {
+                                nextVisual = visual
+                                visual = previousVisual
+                            }
+                            if (forward) vm.next() else vm.previous()
                         }
                     } else {
-                        Icon(
-                            Icons.Outlined.Swipe,
-                            contentDescription = stringResource(R.string.select_songs),
-                            tint = Color.White,
-                        )
+                        if (forward) vm.next() else vm.previous()
                     }
-                }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.menu), tint = Paper)
-                    }
-                    if (timerOn) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 12.dp, end = 12.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(PendingTone),
-                        )
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.queue)) },
-                            onClick = {
-                                menuOpen = false
-                                if (queueShown) return@DropdownMenuItem
-                                scope.launch {
-                                    queueShift = rootHeight
-                                    queueShown = true
-                                    glide(rootHeight, 0f, 0f) { queueShift = it }
-                                    queueReady = true
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.keep_album)) },
-                            onClick = {
-                                menuOpen = false
-                                vm.keepAlbum()
-                            },
-                        )
-                        if (mark == Disposition.KEEP) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.clear_keep)) },
-                                onClick = {
-                                    menuOpen = false
-                                    vm.clearKeep()
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(stringResource(if (timerOn) R.string.timer_running else R.string.timer)) },
-                            onClick = {
-                                menuOpen = false
-                                sleepOpen = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(if (gestureLocked) R.string.unlock else R.string.lock_screen)) },
-                            onClick = {
-                                menuOpen = false
-                                vm.toggleGestureLock()
-                            },
-                        )
-                    }
+                    motionBusy = false
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val side = minOf(maxWidth * 0.82f, maxHeight * 0.42f)
-                Column(
-                    Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                Spacer(Modifier.weight(0.5f))
-                if (song != null) {
-                    val cover = visual?.cover
-                    val density = androidx.compose.ui.platform.LocalDensity.current
-                    coverWidth = with(density) { side.toPx() }
-                    val threshold = with(density) { 72.dp.toPx() }
-                    Box(
-                        Modifier
-                            .size(side)
-                            .graphicsLayer {
-                                translationY = coverShiftY
-                                val fitted = coverScale * (1f - 0.04f * modeMix)
-                                scaleX = fitted
-                                scaleY = fitted
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(side)
-                                .shadow(32.dp, RoundedCornerShape(8.dp), ambientColor = accent, spotColor = accent)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF161616))
-                                .coverDrag(
-                                    enabled = !gestureLocked && !motionBusy,
-                                    onMove = { drag ->
-                                        gestureHint = gestureCaption(
-                                            context,
-                                            drag,
-                                            selecting = selecting,
-                                            confirming = deleteGesture != null,
-                                            kept = mark == Disposition.KEEP,
-                                        )
-                                        when (drag.axis) {
-                                            CoverAxis.Horizontal -> {
-                                                coverShiftX = drag.dx
-                                                coverShiftY = 0f
-                                                playerShift = 0f
-                                            }
-                                            CoverAxis.Vertical -> {
-                                                coverShiftX = 0f
-                                                when {
-                                                    drag.dy > 0f && deleteGesture == null -> {
-                                                        playerShift = drag.dy
-                                                        coverShiftY = 0f
-                                                    }
-                                                    drag.dy < 0f && deleteGesture == null && !selecting -> {
-                                                        queueShift = (rootHeight + drag.dy).coerceIn(0f, rootHeight)
-                                                        queueShown = true
-                                                        coverShiftY = 0f
-                                                        playerShift = 0f
-                                                    }
-                                                    else -> {
-                                                        coverShiftY = drag.dy
-                                                        playerShift = 0f
-                                                    }
-                                                }
-                                            }
-                                            null -> Unit
-                                        }
-                                    },
-                                    onSettle = { drag ->
-                                        val confirmingNow = deleteGesture != null
-                                        val selectingNow = selecting
-                                        val keptNow = mark == Disposition.KEEP
-                                        val canForward = confirmingNow || vm.neighborSong(true) != null
-                                        val canBack = confirmingNow || vm.neighborSong(false) != null
-                                        val fromX = coverShiftX
-                                        val fromY = coverShiftY
-                                        val fromPlayer = playerShift
-                                        val fromQueue = queueShift
-                                        scope.launch {
-                                            motionBusy = true
-                                            followRelease(
-                                                drag = drag,
-                                                threshold = threshold,
-                                                coverWidth = coverWidth,
-                                                rootHeight = rootHeight,
-                                                selecting = selectingNow,
-                                                confirming = confirmingNow,
-                                                kept = keptNow,
-                                                canForward = canForward,
-                                                canBack = canBack,
-                                                fromX = fromX,
-                                                fromY = fromY,
-                                                fromPlayer = fromPlayer,
-                                                fromQueue = fromQueue,
-                                                writeX = { coverShiftX = it },
-                                                writeY = { coverShiftY = it },
-                                                writePlayer = { playerShift = it },
-                                                writeQueue = { queueShift = it },
-                                                onAction = { action ->
-                                                    if (action != CoverAction.Ignore) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                    vm.cover(action)
-                                                },
-                                                onHandoff = { forward ->
-                                                    if (forward && nextVisual != null) {
-                                                        previousVisual = visual
-                                                        visual = nextVisual
-                                                    } else if (!forward && deleteGesture != null) {
-                                                        if (successorVisual != null) {
-                                                            nextVisual = visual
-                                                            visual = successorVisual
-                                                        }
-                                                    } else if (!forward && previousVisual != null) {
-                                                        nextVisual = visual
-                                                        visual = previousVisual
-                                                    }
-                                                },
-                                                onQueue = { open ->
-                                                    queueShown = open
-                                                    queueReady = open
-                                                },
-                                            )
-                                            gestureHint = null
-                                            motionBusy = false
-                                        }
-                                    },
-                                    onTap = {},
-                                    onLong = {
-                                        if (!selecting || deleteGesture != null || motionBusy) return@coverDrag
-                                        val keeping = song ?: return@coverDrag
-                                        scope.launch {
-                                            motionBusy = true
-                                            vm.markSong(keeping, Disposition.KEEP)
-                                            gestureHint = HINT_KEEP
-                                            delay(480)
-                                            gestureHint = null
-                                            if (vm.neighborSong(true) != null) {
-                                                slideTrack(coverShiftX, coverWidth, forward = true, velocity = -coverWidth * 5f, write = { coverShiftX = it }) {
-                                                    if (nextVisual != null) {
-                                                        previousVisual = visual
-                                                        visual = nextVisual
-                                                    }
-                                                    vm.cover(CoverAction.Next)
-                                                }
-                                            }
-                                            motionBusy = false
-                                        }
-                                    },
-                                ),
-                        ) {
-                            Box(Modifier.fillMaxSize().graphicsLayer { translationX = coverShiftX }) {
-                                val leftVisual = if (deleteGesture != null) successorVisual else previousVisual
-                                leftVisual?.cover?.let { bitmap ->
-                                    Image(
-                                        bitmap,
-                                        contentDescription = null,
-                                        modifier = Modifier.fillMaxSize().graphicsLayer { translationX = -coverWidth },
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                }
-                                if (cover != null) {
-                                    Image(
-                                        cover,
-                                        contentDescription = song.displayAlbum(LocalContext.current),
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                }
-                                nextVisual?.cover?.let { bitmap ->
-                                    Image(
-                                        bitmap,
-                                        contentDescription = null,
-                                        modifier = Modifier.fillMaxSize().graphicsLayer { translationX = coverWidth },
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                }
-                                if (mark == Disposition.PENDING && deleteGesture == null) {
-                                    MarkChip(
-                                        mark,
-                                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
-                                    )
-                                }
-                                deleteGesture?.let { gesture ->
-                                val albumEnabled = gesture.albumSongs.isNotEmpty()
-                                val albumTone = if (albumEnabled) Paper else Faint
-                                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
-                                    Column(
-                                        Modifier.align(Alignment.CenterStart).padding(start = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Icon(Icons.Filled.SwipeLeft, contentDescription = stringResource(R.string.swipe_delete_song), tint = Paper, modifier = Modifier.size(48.dp))
-                                        Text(stringResource(R.string.this_song), color = Paper, fontSize = 14.sp)
-                                    }
-                                    Column(
-                                        Modifier.align(Alignment.CenterEnd).padding(end = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Icon(Icons.Filled.SwipeRight, contentDescription = stringResource(R.string.swipe_delete_album), tint = albumTone, modifier = Modifier.size(48.dp))
-                                        Text(stringResource(R.string.delete_count, gesture.albumSongs.size), color = albumTone, fontSize = 14.sp)
-                                        Text(stringResource(R.string.keep_count_short, gesture.kept), color = albumTone, fontSize = 14.sp)
-                                    }
-                                    Column(
-                                        Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Icon(Icons.Filled.SwipeDown, contentDescription = stringResource(R.string.swipe_cancel), tint = Paper, modifier = Modifier.size(48.dp))
-                                        Text(stringResource(R.string.cancel), color = Paper, fontSize = 14.sp)
-                                    }
-                                }
-                            }
-                            val hint = gestureHint
-                            if (hint != null && deleteGesture == null) {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .background(accent.shade(0.22f).copy(alpha = 0.62f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (hint == HINT_KEEP) {
-                                        Icon(
-                                            Icons.Filled.Favorite,
-                                            contentDescription = hint,
-                                            tint = KeepTone,
-                                            modifier = Modifier.size(72.dp),
-                                        )
-                                    } else {
-                                        Text(
-                                            hint,
-                                            color = Paper,
-                                            fontSize = 32.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            @Composable
+            fun CoverStage(side: Dp) {
+                PlayerCoverStage(
+                    song = song,
+                    side = side,
+                    visual = visual,
+                    previousVisual = previousVisual,
+                    nextVisual = nextVisual,
+                    successorVisual = successorVisual,
+                    coverShiftX = coverShiftX,
+                    coverShiftY = coverShiftY,
+                    coverScale = coverScale,
+                    modeMix = modeMix,
+                    mark = mark,
+                    deleteGesture = deleteGesture,
+                    gestureHint = gestureHint,
+                    accent = accent,
+                    enabled = !gestureLocked && !motionBusy,
+                    onCoverWidth = { coverWidth = it },
+                    onMove = onCoverMove,
+                    onSettle = onCoverSettle,
+                    onLong = onCoverLong,
+                )
             }
-            Spacer(Modifier.weight(0.85f))
             Column(
-                Modifier.padding(horizontal = 28.dp),
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (landscape) Modifier
+                        else Modifier.align(Alignment.Center).widthIn(max = 560.dp),
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.size(40.dp))
-                ScrollingTitle(
-                    text = song?.title ?: stringResource(R.string.nothing_playing),
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Normal,
-                    modifier = Modifier.weight(1f),
+                PlayerTopBar(
+                    selecting = selecting,
+                    timerOn = timerOn,
+                    menuOpen = menuOpen,
+                    onMenuOpenChange = { menuOpen = it },
+                    gestureLocked = gestureLocked,
+                    kept = mark == Disposition.KEEP,
+                    onCollapse = {
+                        scope.launch {
+                            if (!landscape) {
+                                motionBusy = true
+                                glide(playerShift, rootHeight, 0f) { playerShift = it }
+                                motionBusy = false
+                            }
+                            vm.closePlayer()
+                        }
+                    },
+                    onToggleSelecting = vm::toggleSelecting,
+                    onQueue = {
+                        if (!queueShown) {
+                            scope.launch {
+                                queueShift = rootHeight
+                                queueShown = true
+                                glide(rootHeight, 0f, 0f) { queueShift = it }
+                                queueReady = true
+                            }
+                        }
+                    },
+                    onKeepAlbum = vm::keepAlbum,
+                    onClearKeep = vm::clearKeep,
+                    onTimer = { sleepOpen = true },
+                    onToggleLock = vm::toggleGestureLock,
                 )
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clickable(enabled = song != null, onClick = vm::toggleKeep),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (mark == Disposition.KEEP) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = stringResource(if (mark == Disposition.KEEP) R.string.clear_keep else R.string.keep),
-                        tint = if (mark == Disposition.KEEP) KeepTone else Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                song?.displayArtist(LocalContext.current) ?: " ",
-                color = Color.White,
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                song?.displayAlbum(LocalContext.current) ?: " ",
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            }
-            Spacer(Modifier.weight(0.42f))
-            Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
-                SeekRow(vm, enabled = song != null)
-            }
-            Spacer(Modifier.height(18.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .graphicsLayer { alpha = 1f - 0.55f * modeMix },
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = vm::toggleShuffle, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        Icons.Outlined.Shuffle,
-                        contentDescription = stringResource(if (shuffleOn) R.string.turn_shuffle_off else R.string.turn_shuffle_on),
-                        tint = if (shuffleOn) Color.White else Color.White.copy(alpha = 0.38f),
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (motionBusy) return@IconButton
-                        scope.launch {
-                            motionBusy = true
-                            if (vm.neighborSong(false) != null) {
-                                slideTrack(coverShiftX, coverWidth, forward = false, velocity = coverWidth * 5f, write = { coverShiftX = it }) {
-                                    if (previousVisual != null) {
-                                        nextVisual = visual
-                                        visual = previousVisual
-                                    }
-                                    vm.previous()
-                                }
-                            } else {
-                                vm.previous()
-                            }
-                            motionBusy = false
+                if (landscape) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 12.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BoxWithConstraints(
+                            Modifier
+                                .fillMaxHeight()
+                                .padding(end = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val side = landscapeCoverSide(maxWidth.value, maxHeight.value).dp
+                            CoverStage(side)
                         }
-                    },
-                    modifier = Modifier.size(56.dp),
-                ) {
-                    Icon(Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.previous), tint = Color.White, modifier = Modifier.size(28.dp))
-                }
-                PlayPauseButton(playing, vm::toggle)
-                IconButton(
-                    onClick = {
-                        if (motionBusy) return@IconButton
-                        scope.launch {
-                            motionBusy = true
-                            if (vm.neighborSong(true) != null) {
-                                slideTrack(coverShiftX, coverWidth, forward = true, velocity = -coverWidth * 5f, write = { coverShiftX = it }) {
-                                    if (nextVisual != null) {
-                                        previousVisual = visual
-                                        visual = nextVisual
-                                    }
-                                    vm.next()
-                                }
-                            } else {
-                                vm.next()
+                        BoxWithConstraints(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(start = 4.dp, end = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .heightIn(min = maxHeight),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                PlayerMeta(
+                                    song = song,
+                                    mark = mark,
+                                    onToggleKeep = vm::toggleKeep,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                PlayerTransport(
+                                    vm = vm,
+                                    enabled = song != null,
+                                    playing = playing,
+                                    shuffleOn = shuffleOn,
+                                    repeatMode = repeatMode,
+                                    modeMix = modeMix,
+                                    compact = true,
+                                    onPrevious = { skipTrack(false) },
+                                    onNext = { skipTrack(true) },
+                                )
                             }
-                            motionBusy = false
                         }
-                    },
-                    modifier = Modifier.size(56.dp),
-                ) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = stringResource(R.string.next), tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                } else {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val side = portraitCoverSide(maxWidth.value, maxHeight.value).dp
+                        Column(
+                            Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Spacer(Modifier.weight(0.5f))
+                            CoverStage(side)
+                            Spacer(Modifier.weight(0.85f))
+                            PlayerMeta(
+                                song = song,
+                                mark = mark,
+                                onToggleKeep = vm::toggleKeep,
+                                modifier = Modifier.padding(horizontal = 28.dp),
+                            )
+                            Spacer(Modifier.weight(0.42f))
+                            PlayerTransport(
+                                vm = vm,
+                                enabled = song != null,
+                                playing = playing,
+                                shuffleOn = shuffleOn,
+                                repeatMode = repeatMode,
+                                modeMix = modeMix,
+                                onPrevious = { skipTrack(false) },
+                                onNext = { skipTrack(true) },
+                            )
+                            Spacer(Modifier.weight(0.72f))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                 }
-                IconButton(onClick = vm::cycleRepeat, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
-                        contentDescription = when (repeatMode) {
-                            Player.REPEAT_MODE_ALL -> stringResource(R.string.repeat_all)
-                            Player.REPEAT_MODE_ONE -> stringResource(R.string.repeat_one)
-                            else -> stringResource(R.string.play_in_order)
-                        },
-                        tint = if (repeatMode == Player.REPEAT_MODE_OFF) Color.White.copy(alpha = 0.38f) else Color.White,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
             }
-            Spacer(Modifier.weight(0.72f))
-            }
-            }
-            Spacer(Modifier.height(8.dp))
-            Spacer(Modifier.height(10.dp))
         }
         if (queueShown) {
             Box(
@@ -709,6 +542,24 @@ fun PlayerPane(
                     vm = vm,
                     interactive = queueReady,
                     scrimAlpha = 0f,
+                    dragOffset = { queueShift },
+                    onDragBy = { dy ->
+                        queueShift = (queueShift + dy).coerceIn(0f, rootHeight)
+                    },
+                    onDragEnd = { vy ->
+                        val from = queueShift
+                        val close = shouldCloseQueue(from, vy, swipeThreshold)
+                        if (close || from != 0f) {
+                            scope.launch {
+                                queueReady = false
+                                motionBusy = true
+                                glide(from, if (close) rootHeight else 0f, vy) { queueShift = it }
+                                queueShown = !close
+                                queueReady = !close
+                                motionBusy = false
+                            }
+                        }
+                    },
                     onDismiss = {
                         scope.launch {
                             queueReady = false
@@ -731,6 +582,367 @@ fun PlayerPane(
         }
         if (sleepOpen) {
             SleepSheet(vm) { sleepOpen = false }
+        }
+    }
+}
+
+@Composable
+private fun PlayerTopBar(
+    selecting: Boolean,
+    timerOn: Boolean,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    gestureLocked: Boolean,
+    kept: Boolean,
+    onCollapse: () -> Unit,
+    onToggleSelecting: () -> Unit,
+    onQueue: () -> Unit,
+    onKeepAlbum: () -> Unit,
+    onClearKeep: () -> Unit,
+    onTimer: () -> Unit,
+    onToggleLock: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onCollapse) {
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.collapse), tint = Paper)
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onToggleSelecting) {
+            if (selecting) {
+                Box(
+                    Modifier.size(36.dp).background(Color.White, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.Swipe,
+                        contentDescription = stringResource(R.string.leave_select),
+                        tint = Color(0xFF141311),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            } else {
+                Icon(
+                    Icons.Outlined.Swipe,
+                    contentDescription = stringResource(R.string.select_songs),
+                    tint = Color.White,
+                )
+            }
+        }
+        Box {
+            IconButton(onClick = { onMenuOpenChange(true) }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.menu), tint = Paper)
+            }
+            if (timerOn) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(PendingTone),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenuOpenChange(false) }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.queue)) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onQueue()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.keep_album)) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onKeepAlbum()
+                    },
+                )
+                if (kept) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.clear_keep)) },
+                        onClick = {
+                            onMenuOpenChange(false)
+                            onClearKeep()
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (timerOn) R.string.timer_running else R.string.timer)) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onTimer()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (gestureLocked) R.string.unlock else R.string.lock_screen)) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onToggleLock()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerMeta(
+    song: Song?,
+    mark: Disposition,
+    onToggleKeep: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.size(40.dp))
+            ScrollingTitle(
+                text = song?.title ?: stringResource(R.string.nothing_playing),
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Normal,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clickable(enabled = song != null, onClick = onToggleKeep),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (mark == Disposition.KEEP) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = stringResource(if (mark == Disposition.KEEP) R.string.clear_keep else R.string.keep),
+                    tint = if (mark == Disposition.KEEP) KeepTone else Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            song?.displayArtist(context) ?: " ",
+            color = Color.White,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            song?.displayAlbum(context) ?: " ",
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun PlayerTransport(
+    vm: MainViewModel,
+    enabled: Boolean,
+    playing: Boolean,
+    shuffleOn: Boolean,
+    repeatMode: Int,
+    modeMix: Float,
+    compact: Boolean = false,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.padding(horizontal = if (compact) 8.dp else 16.dp).fillMaxWidth()) {
+            SeekRow(vm, enabled = enabled)
+        }
+        Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (compact) 4.dp else 12.dp, vertical = 4.dp)
+                .graphicsLayer { alpha = 1f - 0.55f * modeMix },
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = vm::toggleShuffle, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Outlined.Shuffle,
+                    contentDescription = stringResource(if (shuffleOn) R.string.turn_shuffle_off else R.string.turn_shuffle_on),
+                    tint = if (shuffleOn) Color.White else Color.White.copy(alpha = 0.38f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            IconButton(onClick = onPrevious, modifier = Modifier.size(56.dp)) {
+                Icon(Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.previous), tint = Color.White, modifier = Modifier.size(28.dp))
+            }
+            PlayPauseButton(playing, vm::toggle)
+            IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
+                Icon(Icons.Filled.SkipNext, contentDescription = stringResource(R.string.next), tint = Color.White, modifier = Modifier.size(28.dp))
+            }
+            IconButton(onClick = vm::cycleRepeat, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
+                    contentDescription = when (repeatMode) {
+                        Player.REPEAT_MODE_ALL -> stringResource(R.string.repeat_all)
+                        Player.REPEAT_MODE_ONE -> stringResource(R.string.repeat_one)
+                        else -> stringResource(R.string.play_in_order)
+                    },
+                    tint = if (repeatMode == Player.REPEAT_MODE_OFF) Color.White.copy(alpha = 0.38f) else Color.White,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerCoverStage(
+    song: Song?,
+    side: Dp,
+    visual: ArtVisual?,
+    previousVisual: ArtVisual?,
+    nextVisual: ArtVisual?,
+    successorVisual: ArtVisual?,
+    coverShiftX: Float,
+    coverShiftY: Float,
+    coverScale: Float,
+    modeMix: Float,
+    mark: Disposition,
+    deleteGesture: DeleteGesture?,
+    gestureHint: String?,
+    accent: Color,
+    enabled: Boolean,
+    onCoverWidth: (Float) -> Unit,
+    onMove: (CoverDrag) -> Unit,
+    onSettle: (CoverDrag) -> Unit,
+    onLong: () -> Unit,
+) {
+    if (song == null) return
+    val cover = visual?.cover
+    val density = LocalDensity.current
+    val widthPx = with(density) { side.toPx() }
+    val compactOverlay = side < 240.dp
+    val iconSize = if (compactOverlay) 32.dp else 48.dp
+    val labelSize = if (compactOverlay) 12.sp else 14.sp
+    val overlayPad = if (compactOverlay) 8.dp else 16.dp
+    Box(
+        Modifier
+            .size(side)
+            .onSizeChanged { onCoverWidth(it.width.toFloat()) }
+            .graphicsLayer {
+                translationY = coverShiftY
+                val fitted = coverScale * (1f - 0.04f * modeMix)
+                scaleX = fitted
+                scaleY = fitted
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(side)
+                .shadow(32.dp, RoundedCornerShape(8.dp), ambientColor = accent, spotColor = accent)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF161616))
+                .coverDrag(
+                    enabled = enabled,
+                    onMove = onMove,
+                    onSettle = onSettle,
+                    onTap = {},
+                    onLong = onLong,
+                ),
+        ) {
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = coverShiftX }) {
+                val leftVisual = if (deleteGesture != null) successorVisual else previousVisual
+                leftVisual?.cover?.let { bitmap ->
+                    Image(
+                        bitmap,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { translationX = -widthPx },
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                if (cover != null) {
+                    Image(
+                        cover,
+                        contentDescription = song.displayAlbum(LocalContext.current),
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                nextVisual?.cover?.let { bitmap ->
+                    Image(
+                        bitmap,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { translationX = widthPx },
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                if (mark == Disposition.PENDING && deleteGesture == null) {
+                    MarkChip(
+                        mark,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                    )
+                }
+                deleteGesture?.let { gesture ->
+                    val albumEnabled = gesture.albumSongs.isNotEmpty()
+                    val albumTone = if (albumEnabled) Paper else Faint
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
+                        Column(
+                            Modifier.align(Alignment.CenterStart).padding(start = overlayPad),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(Icons.Filled.SwipeLeft, contentDescription = stringResource(R.string.swipe_delete_song), tint = Paper, modifier = Modifier.size(iconSize))
+                            Text(stringResource(R.string.this_song), color = Paper, fontSize = labelSize)
+                        }
+                        Column(
+                            Modifier.align(Alignment.CenterEnd).padding(end = overlayPad),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(Icons.Filled.SwipeRight, contentDescription = stringResource(R.string.swipe_delete_album), tint = albumTone, modifier = Modifier.size(iconSize))
+                            Text(stringResource(R.string.delete_count, gesture.albumSongs.size), color = albumTone, fontSize = labelSize)
+                            Text(stringResource(R.string.keep_count_short, gesture.kept), color = albumTone, fontSize = labelSize)
+                        }
+                        Column(
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = overlayPad),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(Icons.Filled.SwipeDown, contentDescription = stringResource(R.string.swipe_cancel), tint = Paper, modifier = Modifier.size(iconSize))
+                            Text(stringResource(R.string.cancel), color = Paper, fontSize = labelSize)
+                        }
+                    }
+                }
+                val hint = gestureHint
+                if (hint != null && deleteGesture == null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(accent.shade(0.22f).copy(alpha = 0.62f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (hint == HINT_KEEP) {
+                            Icon(
+                                Icons.Filled.Favorite,
+                                contentDescription = hint,
+                                tint = KeepTone,
+                                modifier = Modifier.size(if (compactOverlay) 56.dp else 72.dp),
+                            )
+                        } else {
+                            Text(
+                                hint,
+                                color = Paper,
+                                fontSize = if (compactOverlay) 24.sp else 32.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1166,6 +1378,15 @@ internal fun rememberSleepStatus(deadlineElapsed: Long?, untilTrackEnds: Boolean
         else -> stringResource(R.string.pauses_in, formatSleepRemaining(remaining))
     }
 }
+
+/** Wide windows use a left-cover / right-controls player. Square stays stacked. */
+internal fun isPlayerLandscape(maxWidth: Float, maxHeight: Float): Boolean = maxWidth > maxHeight
+
+internal fun portraitCoverSide(maxWidth: Float, maxHeight: Float): Float =
+    minOf(maxWidth * 0.82f, maxHeight * 0.42f)
+
+internal fun landscapeCoverSide(paneWidth: Float, paneHeight: Float, cap: Float = 480f): Float =
+    minOf(minOf(paneWidth, paneHeight) * 0.9f, cap)
 
 internal fun formatTime(ms: Long): String {
     val safe = ms.coerceAtLeast(0L) / 1000L

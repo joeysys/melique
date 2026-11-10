@@ -1,5 +1,6 @@
 package com.hiwtata.melique.ui
 
+import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalView
@@ -101,8 +103,23 @@ fun SonaApp(vm: MainViewModel) {
 
     val view = LocalView.current
     val library = LocalLibraryColors.current
-    val barsDark = playerOpen || isSystemInDarkTheme()
+    val window = LocalConfiguration.current
+    val windowLandscape = isPlayerLandscape(
+        window.screenWidthDp.toFloat(),
+        window.screenHeightDp.toFloat(),
+    )
+    val barsDark = playerOpen || windowLandscape || isSystemInDarkTheme()
     val activity = context as ComponentActivity
+    val orientation = if (playerOpen) {
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+    SideEffect {
+        if (activity.requestedOrientation != orientation) {
+            activity.requestedOrientation = orientation
+        }
+    }
     SideEffect {
         activity.enableEdgeToEdge(
             statusBarStyle = if (barsDark) {
@@ -153,7 +170,15 @@ fun SonaApp(vm: MainViewModel) {
                 }
                 }
             }
-            if (playerOpen) {
+            if (windowLandscape) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(library.background)
+                        .consumeTouches(),
+                )
+            }
+            if (playerOpen || windowLandscape) {
                 PlayerPane(vm = vm)
             }
             if (sheet == Sheet.Quick) {

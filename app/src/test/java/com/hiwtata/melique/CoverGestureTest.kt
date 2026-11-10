@@ -3,6 +3,7 @@ package com.hiwtata.melique
 import com.hiwtata.melique.ui.CoverAction
 import com.hiwtata.melique.ui.CoverInput
 import com.hiwtata.melique.ui.interpretCover
+import com.hiwtata.melique.ui.shouldCloseQueue
 import com.hiwtata.melique.ui.shouldOpenQueue
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,5 +49,13 @@ class CoverGestureTest {
         assertFalse(shouldOpenQueue(dy = -20f, vy = 0f, threshold = 72f))
         assertTrue(shouldOpenQueue(dy = -10f, vy = -1200f, threshold = 72f))
         assertFalse(shouldOpenQueue(dy = -200f, vy = 1200f, threshold = 72f))
+    }
+
+    @Test
+    fun downwardDragClosesQueueAndUpwardFlingCancels() {
+        assertTrue(shouldCloseQueue(dy = 80f, vy = 0f, threshold = 72f))
+        assertFalse(shouldCloseQueue(dy = 20f, vy = 0f, threshold = 72f))
+        assertTrue(shouldCloseQueue(dy = 10f, vy = 1200f, threshold = 72f))
+        assertFalse(shouldCloseQueue(dy = 200f, vy = -1200f, threshold = 72f))
     }
 }
