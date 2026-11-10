@@ -102,7 +102,6 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -575,14 +574,11 @@ fun PlayerPane(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Spacer(Modifier.size(40.dp))
-                Text(
-                    song?.title ?: stringResource(R.string.nothing_playing),
+                ScrollingTitle(
+                    text = song?.title ?: stringResource(R.string.nothing_playing),
                     color = Color.White,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Box(
