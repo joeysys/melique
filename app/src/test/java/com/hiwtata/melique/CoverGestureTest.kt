@@ -3,6 +3,7 @@ package com.hiwtata.melique
 import com.hiwtata.melique.ui.CoverAction
 import com.hiwtata.melique.ui.CoverInput
 import com.hiwtata.melique.ui.interpretCover
+import com.hiwtata.melique.ui.shouldClearDeleteGesture
 import com.hiwtata.melique.ui.shouldCloseQueue
 import com.hiwtata.melique.ui.shouldOpenQueue
 import org.junit.Assert.assertFalse
@@ -57,5 +58,13 @@ class CoverGestureTest {
         assertFalse(shouldCloseQueue(dy = 20f, vy = 0f, threshold = 72f))
         assertTrue(shouldCloseQueue(dy = 10f, vy = 1200f, threshold = 72f))
         assertFalse(shouldCloseQueue(dy = 200f, vy = -1200f, threshold = 72f))
+    }
+
+    @Test
+    fun deleteOverlayClearsWhenTheSongChanges() {
+        assertFalse(shouldClearDeleteGesture(gestureSongKey = null, currentSongKey = "a"))
+        assertFalse(shouldClearDeleteGesture(gestureSongKey = "a", currentSongKey = "a"))
+        assertTrue(shouldClearDeleteGesture(gestureSongKey = "a", currentSongKey = "b"))
+        assertTrue(shouldClearDeleteGesture(gestureSongKey = "a", currentSongKey = null))
     }
 }

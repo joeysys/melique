@@ -34,7 +34,7 @@ object QueueBuilder {
  * Queue after removing [keys]. If the current song is removed, playback advances
  * to the next surviving song. When nothing remains after it, playback stops.
  */
-fun PlaySnap.removing(keys: Set<String>): PlaySnap {
+fun PlaySnap.removing(keys: Set<String>, albumOrder: List<String>? = null): PlaySnap {
     if (keys.isEmpty()) return this
     val filtered = songs.filter { it.key !in keys }
     if (filtered.isEmpty()) {
@@ -46,10 +46,22 @@ fun PlaySnap.removing(keys: Set<String>): PlaySnap {
         val newIndex = filtered.indexOfFirst { it.key == current?.key }.coerceAtLeast(0)
         return copy(songs = filtered, index = newIndex)
     }
-    val next = songs.drop(index + 1).firstOrNull { it.key !in keys }
+    val next = survivorAfter(index, keys, albumOrder)
         ?: return copy(songs = filtered, index = 0, positionMs = 0L, playWhenReady = false)
     val newIndex = filtered.indexOfFirst { it.key == next.key }.coerceAtLeast(0)
     return copy(songs = filtered, index = newIndex, positionMs = 0L, playWhenReady = true)
+}
+
+/** First song after [index] in playback order that is not being removed. */
+private fun PlaySnap.survivorAfter(index: Int, keys: Set<String>, albumOrder: List<String>?): Song? {
+    val linear = { songs.drop(index + 1).firstOrNull { it.key !in keys } }
+    if (!albumQueue || albumOrder.isNullOrEmpty()) return linear()
+    val permutation = albumOrderPermutation(songs, albumOrder)
+    val position = permutation.indexOf(index)
+    if (position < 0) return linear()
+    return ((position + 1) until permutation.size).asSequence()
+        .map { songs[permutation[it]] }
+        .firstOrNull { it.key !in keys }
 }
 
 /**

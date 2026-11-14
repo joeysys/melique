@@ -78,6 +78,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +119,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.hiwtata.melique.data.Disposition
 import com.hiwtata.melique.data.Song
+import com.hiwtata.melique.data.albumSpanAt
+import com.hiwtata.melique.data.coverStackLayers
 import com.hiwtata.melique.player.formatSleepRemaining
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -141,13 +145,15 @@ fun PlayerPane(
     val selecting by vm.selecting.collectAsStateWithLifecycle()
     val shuffleOn by vm.shuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by vm.repeatMode.collectAsStateWithLifecycle()
+    val albumQueue by vm.albumQueue.collectAsStateWithLifecycle()
+    val albumTrackCount = albumSpanAt(queue, index)?.size ?: 0
     val gestureLocked by vm.gestureLocked.collectAsStateWithLifecycle()
     val deleteGesture by vm.deleteGesture.collectAsStateWithLifecycle()
     val sleepDeadline by vm.sleepDeadlineElapsed.collectAsStateWithLifecycle()
     val sleepUntilEnd by vm.sleepUntilTrackEnds.collectAsStateWithLifecycle()
     val timerOn = sleepDeadline != null || sleepUntilEnd
     val context = LocalContext.current
-    var sleepOpen by remember { mutableStateOf(false) }
+    var sleepOpen by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     val song = queue.getOrNull(index)
     val mark = song?.let { marks[it.key] } ?: Disposition.NONE
@@ -163,8 +169,9 @@ fun PlayerPane(
     val modeMix = selectMix
     var playerShift by remember { mutableFloatStateOf(0f) }
     var queueShift by remember { mutableFloatStateOf(0f) }
-    var queueShown by remember { mutableStateOf(false) }
-    var queueReady by remember { mutableStateOf(false) }
+    val queueFlags = rememberSaveable(saver = QueueSheetFlags.Saver) { QueueSheetFlags() }
+    var queueShown by queueFlags.shown
+    var queueReady by queueFlags.ready
     var rootHeight by remember { mutableFloatStateOf(1f) }
     var coverWidth by remember { mutableFloatStateOf(1f) }
     var motionBusy by remember { mutableStateOf(false) }
@@ -356,6 +363,7 @@ fun PlayerPane(
                 scope.launch {
                     motionBusy = true
                     if (vm.neighborSong(forward) != null) {
+                        vm.clearDeleteGesture()
                         slideTrack(
                             coverShiftX,
                             coverWidth,
@@ -391,6 +399,8 @@ fun PlayerPane(
                     coverShiftY = coverShiftY,
                     coverScale = coverScale,
                     modeMix = modeMix,
+                    albumQueue = albumQueue,
+                    albumTrackCount = albumTrackCount,
                     mark = mark,
                     deleteGesture = deleteGesture,
                     gestureHint = gestureHint,
@@ -420,12 +430,10 @@ fun PlayerPane(
                     kept = mark == Disposition.KEEP,
                     onCollapse = {
                         scope.launch {
-                            if (!landscape) {
-                                motionBusy = true
-                                glide(playerShift, rootHeight, 0f) { playerShift = it }
-                                motionBusy = false
-                            }
+                            motionBusy = true
+                            glide(playerShift, rootHeight, 0f) { playerShift = it }
                             vm.closePlayer()
+                            motionBusy = false
                         }
                     },
                     onToggleSelecting = vm::toggleSelecting,
@@ -489,6 +497,7 @@ fun PlayerPane(
                                     playing = playing,
                                     shuffleOn = shuffleOn,
                                     repeatMode = repeatMode,
+                                    albumQueue = albumQueue,
                                     modeMix = modeMix,
                                     compact = true,
                                     onPrevious = { skipTrack(false) },
@@ -520,6 +529,7 @@ fun PlayerPane(
                                 playing = playing,
                                 shuffleOn = shuffleOn,
                                 repeatMode = repeatMode,
+                                albumQueue = albumQueue,
                                 modeMix = modeMix,
                                 onPrevious = { skipTrack(false) },
                                 onNext = { skipTrack(true) },
@@ -752,6 +762,7 @@ private fun PlayerTransport(
     playing: Boolean,
     shuffleOn: Boolean,
     repeatMode: Int,
+    albumQueue: Boolean,
     modeMix: Float,
     compact: Boolean = false,
     onPrevious: () -> Unit,
@@ -773,7 +784,14 @@ private fun PlayerTransport(
             IconButton(onClick = vm::toggleShuffle, modifier = Modifier.size(48.dp)) {
                 Icon(
                     Icons.Outlined.Shuffle,
-                    contentDescription = stringResource(if (shuffleOn) R.string.turn_shuffle_off else R.string.turn_shuffle_on),
+                    contentDescription = stringResource(
+                        when {
+                            albumQueue && shuffleOn -> R.string.turn_album_shuffle_off
+                            albumQueue -> R.string.turn_album_shuffle_on
+                            shuffleOn -> R.string.turn_shuffle_off
+                            else -> R.string.turn_shuffle_on
+                        },
+                    ),
                     tint = if (shuffleOn) Color.White else Color.White.copy(alpha = 0.38f),
                     modifier = Modifier.size(26.dp),
                 )
@@ -788,9 +806,10 @@ private fun PlayerTransport(
             IconButton(onClick = vm::cycleRepeat, modifier = Modifier.size(48.dp)) {
                 Icon(
                     if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
-                    contentDescription = when (repeatMode) {
-                        Player.REPEAT_MODE_ALL -> stringResource(R.string.repeat_all)
-                        Player.REPEAT_MODE_ONE -> stringResource(R.string.repeat_one)
+                    contentDescription = when {
+                        repeatMode == Player.REPEAT_MODE_ALL -> stringResource(R.string.repeat_all)
+                        repeatMode == Player.REPEAT_MODE_ONE && albumQueue -> stringResource(R.string.repeat_album)
+                        repeatMode == Player.REPEAT_MODE_ONE -> stringResource(R.string.repeat_one)
                         else -> stringResource(R.string.play_in_order)
                     },
                     tint = if (repeatMode == Player.REPEAT_MODE_OFF) Color.White.copy(alpha = 0.38f) else Color.White,
@@ -813,6 +832,8 @@ private fun PlayerCoverStage(
     coverShiftY: Float,
     coverScale: Float,
     modeMix: Float,
+    albumQueue: Boolean,
+    albumTrackCount: Int,
     mark: Disposition,
     deleteGesture: DeleteGesture?,
     gestureHint: String?,
@@ -831,23 +852,49 @@ private fun PlayerCoverStage(
     val iconSize = if (compactOverlay) 32.dp else 48.dp
     val labelSize = if (compactOverlay) 12.sp else 14.sp
     val overlayPad = if (compactOverlay) 8.dp else 16.dp
+    val stackLayers = coverStackLayers(albumTrackCount, albumQueue)
+    val peekPx = with(density) { 6.dp.toPx() } * modeMix
+    val coverShape = RoundedCornerShape(8.dp)
     Box(
         Modifier
             .size(side)
             .onSizeChanged { onCoverWidth(it.width.toFloat()) }
             .graphicsLayer {
                 translationY = coverShiftY
-                val fitted = coverScale * (1f - 0.04f * modeMix)
+                val fitted = coverScale * (1f - if (stackLayers > 0) 0f else 0.04f * modeMix)
                 scaleX = fitted
                 scaleY = fitted
             },
         contentAlignment = Alignment.Center,
     ) {
+        for (layer in stackLayers downTo 1) {
+            Box(
+                Modifier
+                    .size(side)
+                    .graphicsLayer {
+                        translationX = peekPx * layer
+                        translationY = peekPx * layer
+                    }
+                    .clip(coverShape)
+                    .background(Color(0xFF161616))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f * modeMix), coverShape),
+            ) {
+                if (cover != null) {
+                    Image(
+                        cover,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.82f,
+                    )
+                }
+            }
+        }
         Box(
             Modifier
                 .size(side)
-                .shadow(32.dp, RoundedCornerShape(8.dp), ambientColor = accent, spotColor = accent)
-                .clip(RoundedCornerShape(8.dp))
+                .shadow(32.dp, coverShape, ambientColor = accent, spotColor = accent)
+                .clip(coverShape)
                 .background(Color(0xFF161616))
                 .coverDrag(
                     enabled = enabled,
@@ -1379,8 +1426,42 @@ internal fun rememberSleepStatus(deadlineElapsed: Long?, untilTrackEnds: Boolean
     }
 }
 
+/** Only the fully-open sheet survives save/restore. Drag or animation restores closed. */
+internal fun restoredQueueSheet(shown: Boolean, ready: Boolean): Pair<Boolean, Boolean> {
+    val open = shown && ready
+    return open to open
+}
+
+private class QueueSheetFlags(
+    shown: Boolean = false,
+    ready: Boolean = false,
+) {
+    val shown = mutableStateOf(shown)
+    val ready = mutableStateOf(ready)
+
+    companion object {
+        val Saver: Saver<QueueSheetFlags, Boolean> = androidx.compose.runtime.saveable.Saver(
+            save = { restoredQueueSheet(it.shown.value, it.ready.value).first },
+            restore = { open ->
+                val (shown, ready) = restoredQueueSheet(shown = open, ready = open)
+                QueueSheetFlags(shown, ready)
+            },
+        )
+    }
+}
+
 /** Wide windows use a left-cover / right-controls player. Square stays stacked. */
 internal fun isPlayerLandscape(maxWidth: Float, maxHeight: Float): Boolean = maxWidth > maxHeight
+
+/** Android 16+ ignores orientation requests at this width and in multi-window. */
+internal const val ORIENTATION_LOCK_MIN_WIDTH_DP = 600
+
+internal fun orientationLockReliable(smallestScreenWidthDp: Int, inMultiWindow: Boolean): Boolean =
+    smallestScreenWidthDp < ORIENTATION_LOCK_MIN_WIDTH_DP && !inMultiWindow
+
+/** Cover the library only while a phone-sized window is still landscape. */
+internal fun coverLibraryWhileLeavingPlayer(windowLandscape: Boolean, lockReliable: Boolean): Boolean =
+    windowLandscape && lockReliable
 
 internal fun portraitCoverSide(maxWidth: Float, maxHeight: Float): Float =
     minOf(maxWidth * 0.82f, maxHeight * 0.42f)

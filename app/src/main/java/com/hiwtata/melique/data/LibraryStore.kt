@@ -117,6 +117,7 @@ class LibraryStore(context: Context) {
                         }.filter { it.isNotBlank() },
                         index = sessionJson.optInt("index"),
                         positionMs = sessionJson.optLong("positionMs"),
+                        albumQueue = sessionJson.optBoolean("albumQueue"),
                     )
                 }
             } catch (_: Exception) {
@@ -151,7 +152,8 @@ class LibraryStore(context: Context) {
                 .put("title", session.title)
                 .put("keys", keys)
                 .put("index", session.index)
-                .put("positionMs", session.positionMs),
+                .put("positionMs", session.positionMs)
+                .put("albumQueue", session.albumQueue),
         )
         val tmp = File(file.parentFile, file.name + ".tmp")
         tmp.writeText(root.toString())

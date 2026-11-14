@@ -48,6 +48,7 @@
     <string name="save">Save</string>
     <string name="play">Play</string>
     <string name="play_queue">Play queue</string>
+    <string name="now_playing">Now playing</string>
     <string name="queue_empty">The queue is empty</string>
     <string name="sleep_timer">Sleep timer</string>
     <string name="sleep_until_end_body">Playback pauses when this song ends, and the screen can sleep.</string>
@@ -77,10 +78,13 @@
     <string name="nothing_playing">Nothing playing</string>
     <string name="turn_shuffle_off">Turn shuffle off</string>
     <string name="turn_shuffle_on">Turn shuffle on</string>
+    <string name="turn_album_shuffle_off">Play albums in order</string>
+    <string name="turn_album_shuffle_on">Shuffle albums</string>
     <string name="previous">Previous</string>
     <string name="next">Next</string>
     <string name="repeat_all">Repeat all</string>
     <string name="repeat_one">Repeat one</string>
+    <string name="repeat_album">Repeat album</string>
     <string name="play_in_order">Play in order</string>
     <string name="pause">Pause</string>
     <string name="caption_delete_song">Delete this song</string>
@@ -97,6 +101,7 @@
     <string name="sleep_end_of_track">Pauses when this song ends</string>
     <string name="sleep_off">Sleep timer is off</string>
     <string name="shuffle_on_toast">Shuffle</string>
+    <string name="shuffle_albums_toast">Shuffle albums</string>
     <string name="shuffle_off_toast">In order</string>
     <string name="repeat_off_toast">Repeat off</string>
     <string name="last_song">This is the last song</string>

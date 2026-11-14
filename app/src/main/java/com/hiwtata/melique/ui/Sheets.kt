@@ -31,6 +31,10 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.hiwtata.melique.R
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -268,6 +272,7 @@ fun QueueSheet(
 ) {
     val queue by vm.queue.collectAsStateWithLifecycle()
     val index by vm.queueIndex.collectAsStateWithLifecycle()
+    val playing by vm.isPlaying.collectAsStateWithLifecycle()
     val title by vm.queueTitle.collectAsStateWithLifecycle()
     val marks by vm.marks.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -292,6 +297,7 @@ fun QueueSheet(
         } else {
             LazyColumn(Modifier.weight(1f), state = listState) {
                 itemsIndexed(queue, key = { position, song -> "$position-${song.key}" }) { position, song ->
+                    val current = position == index
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -305,8 +311,23 @@ fun QueueSheet(
                         Cover(song, Modifier.size(44.dp))
                         Spacer(Modifier.size(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(song.title, color = if (position == index) Paper else Paper.copy(alpha = 0.86f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                song.title,
+                                color = if (current) Paper else Paper.copy(alpha = 0.72f),
+                                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(song.displayArtist(LocalContext.current), color = Faint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (current) {
+                            Icon(
+                                if (playing) Icons.Filled.GraphicEq else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(R.string.now_playing),
+                                tint = Paper,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.size(8.dp))
                         }
                         MarkChip(marks[song.key] ?: Disposition.NONE)
                     }

@@ -14,13 +14,19 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import com.hiwtata.melique.MainActivity
 import com.hiwtata.melique.R
 import com.hiwtata.melique.data.LibraryStore
+import com.hiwtata.melique.data.NO_TRACK
 import com.hiwtata.melique.data.PlaySnap
 import com.hiwtata.melique.data.SessionState
 import com.hiwtata.melique.data.Song
+import com.hiwtata.melique.data.albumKeysInOrder
+import com.hiwtata.melique.data.albumNeighbor
+import com.hiwtata.melique.data.albumOrderPermutation
+import com.hiwtata.melique.data.shuffledAlbumKeys
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,6 +103,20 @@ class PlaybackEngine(
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
 
+    private val _albumQueue = MutableStateFlow(false)
+    val albumQueue: StateFlow<Boolean> = _albumQueue.asStateFlow()
+    private var albumOrder: List<String> = emptyList()
+    private var correctingAlbumAdvance = false
+    private var albumShuffleInstalled = false
+
+    /** Effective album order for the current queue, empty outside album queues. */
+    val effectiveAlbumOrder: List<String>
+        get() = if (!_albumQueue.value) {
+            emptyList()
+        } else {
+            albumOrder.ifEmpty { albumKeysInOrder(_queue.value) }
+        }
+
     init {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -113,9 +133,45 @@ class PlaybackEngine(
                 if (currentId != null && currentId != lastErrorId) lastErrorId = null
                 val automatic = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-                if (sleep.onTrackChanged(currentId, automatic)) {
+                if (correctingAlbumAdvance) {
+                    correctingAlbumAdvance = false
+                } else if (sleep.onTrackChanged(currentId, automatic)) {
                     player.pause()
                     _events.tryEmit(appContext.getString(R.string.track_ended_paused))
+                } else if (_albumQueue.value) {
+                    val from = _index.value
+                    val actual = player.currentMediaItemIndex
+                    // A timeline-adjacent seek (in-app or MediaSession next/previous)
+                    // counts as a directional advance; any other jump is accepted.
+                    val forward = when {
+                        automatic -> true
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> when (actual) {
+                            timelineNeighbor(from, forward = true) -> true
+                            timelineNeighbor(from, forward = false) -> false
+                            else -> null
+                        }
+                        else -> null
+                    }
+                    val wanted = forward?.let { wantedAlbumNeighbor(from, it) } ?: C.INDEX_UNSET
+                    if (forward != null && actual != from) {
+                        if (wanted == C.INDEX_UNSET) {
+                            correctingAlbumAdvance = true
+                            player.pause()
+                            player.seekTo(from, Long.MAX_VALUE)
+                            publishSleep()
+                            publishClock()
+                            persist()
+                            return
+                        }
+                        if (wanted != actual) {
+                            correctingAlbumAdvance = true
+                            player.seekTo(wanted, 0L)
+                            publishSleep()
+                            publishClock()
+                            persist()
+                            return
+                        }
+                    }
                 }
                 publishSleep()
                 syncIndex()
@@ -125,16 +181,48 @@ class PlaybackEngine(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 publishClock()
-                if (playbackState == Player.STATE_ENDED && sleep.onPlaybackEnded()) {
+                if (playbackState != Player.STATE_ENDED) return
+                if (sleep.onPlaybackEnded()) {
                     publishSleep()
                     _events.tryEmit(appContext.getString(R.string.track_ended_paused))
+                    return
+                }
+                if (!_albumQueue.value) return
+                val wanted = wantedAlbumNeighbor(_index.value, forward = true)
+                if (wanted == C.INDEX_UNSET) return
+                ensureService()
+                player.seekTo(wanted, 0L)
+                player.play()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (_albumQueue.value) {
+                    if (shuffleModeEnabled != _shuffleEnabled.value) {
+                        _shuffleEnabled.value = shuffleModeEnabled
+                        refreshAlbumOrder()
+                        applyExoShuffle()
+                    }
+                } else {
+                    _shuffleEnabled.value = shuffleModeEnabled
+                }
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                if (_albumQueue.value) {
+                    applyExoRepeat()
+                } else {
+                    _repeatMode.value = repeatMode
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 val id = player.currentMediaItem?.mediaId
-                val next = player.currentMediaItemIndex + 1
-                if (id != null && id == lastErrorId || next >= player.mediaItemCount) {
+                val next = if (_albumQueue.value) {
+                    wantedAlbumNeighbor(player.currentMediaItemIndex, forward = true)
+                } else {
+                    player.currentMediaItemIndex + 1
+                }
+                if (id != null && id == lastErrorId || next < 0 || next >= player.mediaItemCount) {
                     player.pause()
                     return
                 }
@@ -155,10 +243,11 @@ class PlaybackEngine(
             positionMs = safePosition(),
             playWhenReady = player.playWhenReady,
             title = _title.value,
+            albumQueue = _albumQueue.value,
         )
     }
 
-    fun playQueue(songs: List<Song>, startIndex: Int, title: String) {
+    fun playQueue(songs: List<Song>, startIndex: Int, title: String, albumQueue: Boolean = false) {
         if (songs.isEmpty()) return
         restore(
             PlaySnap(
@@ -167,6 +256,7 @@ class PlaybackEngine(
                 positionMs = 0L,
                 playWhenReady = true,
                 title = title,
+                albumQueue = albumQueue,
             ),
             forcePlay = true,
         )
@@ -182,6 +272,7 @@ class PlaybackEngine(
         suspendPersist = true
         _queue.value = snap.songs
         _title.value = snap.title
+        _albumQueue.value = snap.albumQueue
         if (snap.songs.isEmpty()) {
             player.pause()
             player.clearMediaItems()
@@ -189,6 +280,7 @@ class PlaybackEngine(
             _position.value = 0L
             _duration.value = 0L
             _isPlaying.value = false
+            albumOrder = emptyList()
             replacingItems = false
             suspendPersist = false
             persist()
@@ -201,10 +293,11 @@ class PlaybackEngine(
             snap.positionMs.coerceAtLeast(0L),
         )
         player.prepare()
-        player.shuffleModeEnabled = _shuffleEnabled.value
-        player.repeatMode = _repeatMode.value
-        player.playWhenReady = play
         _index.value = index
+        refreshAlbumOrder()
+        applyExoShuffle()
+        applyExoRepeat()
+        player.playWhenReady = play
         _position.value = snap.positionMs.coerceAtLeast(0L)
         replacingItems = false
         suspendPersist = false
@@ -241,6 +334,10 @@ class PlaybackEngine(
             player.addMediaItems(playerAt, items)
         }
         persist()
+        if (_albumQueue.value) {
+            refreshAlbumOrder()
+            applyExoShuffle()
+        }
     }
 
     fun toggle() {
@@ -254,35 +351,32 @@ class PlaybackEngine(
 
     fun toggleShuffle(): Boolean {
         checkMain()
-        val enabled = !player.shuffleModeEnabled
-        player.shuffleModeEnabled = enabled
+        val enabled = !_shuffleEnabled.value
         _shuffleEnabled.value = enabled
+        if (_albumQueue.value) {
+            refreshAlbumOrder()
+            applyExoShuffle()
+        } else {
+            player.shuffleModeEnabled = enabled
+        }
         return enabled
     }
 
     fun cycleRepeat(): Int {
         checkMain()
-        val next = when (player.repeatMode) {
+        val next = when (_repeatMode.value) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
-        player.repeatMode = next
         _repeatMode.value = next
+        applyExoRepeat()
         return next
     }
 
     fun neighborIndex(forward: Boolean): Int {
-        if (player.mediaItemCount == 0) return C.INDEX_UNSET
-        val current = player.currentMediaItemIndex
-        if (current == C.INDEX_UNSET) return C.INDEX_UNSET
-        val mode = if (player.repeatMode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
-        val index = if (forward) {
-            player.currentTimeline.getNextWindowIndex(current, mode, player.shuffleModeEnabled)
-        } else {
-            player.currentTimeline.getPreviousWindowIndex(current, mode, player.shuffleModeEnabled)
-        }
-        return if (index == current) C.INDEX_UNSET else index
+        if (_albumQueue.value) return wantedAlbumNeighbor(_index.value, forward)
+        return timelineNeighbor(player.currentMediaItemIndex, forward)
     }
 
     fun next(): Boolean {
@@ -424,6 +518,63 @@ class PlaybackEngine(
         _sleepUntilTrackEnds.value = sleep.trackId != null
     }
 
+    private fun wantedAlbumNeighbor(from: Int, forward: Boolean): Int {
+        val order = albumOrder.ifEmpty { albumKeysInOrder(_queue.value) }
+        val index = albumNeighbor(
+            songs = _queue.value,
+            from = from,
+            forward = forward,
+            albumOrder = order,
+            repeatOne = _repeatMode.value == Player.REPEAT_MODE_ONE,
+            repeatAll = _repeatMode.value == Player.REPEAT_MODE_ALL,
+        )
+        return if (index == NO_TRACK) C.INDEX_UNSET else index
+    }
+
+    private fun refreshAlbumOrder() {
+        val keys = albumKeysInOrder(_queue.value)
+        albumOrder = if (_shuffleEnabled.value && _albumQueue.value) {
+            shuffledAlbumKeys(keys, currentSong()?.albumKey, kotlin.random.Random)
+        } else {
+            keys
+        }
+    }
+
+    /** Where ExoPlayer's timeline (with the installed shuffle order) steps from [from]. */
+    private fun timelineNeighbor(from: Int, forward: Boolean): Int {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty || from < 0 || from >= timeline.windowCount) return C.INDEX_UNSET
+        val mode = if (player.repeatMode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        val index = if (forward) {
+            timeline.getNextWindowIndex(from, mode, player.shuffleModeEnabled)
+        } else {
+            timeline.getPreviousWindowIndex(from, mode, player.shuffleModeEnabled)
+        }
+        return if (index < 0 || index == from) C.INDEX_UNSET else index
+    }
+
+    private fun applyExoShuffle() {
+        if (_albumQueue.value) {
+            val permutation = albumOrderPermutation(_queue.value, albumOrder.ifEmpty { albumKeysInOrder(_queue.value) })
+            if (permutation.size == player.mediaItemCount) {
+                player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(permutation, 0L))
+                albumShuffleInstalled = true
+            }
+        } else if (albumShuffleInstalled) {
+            player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(player.mediaItemCount))
+            albumShuffleInstalled = false
+        }
+        player.shuffleModeEnabled = _shuffleEnabled.value
+    }
+
+    private fun applyExoRepeat() {
+        player.repeatMode = when {
+            !_albumQueue.value -> _repeatMode.value
+            _repeatMode.value == Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
     private fun persist() {
         if (suspendPersist) return
         val songs = _queue.value
@@ -433,6 +584,7 @@ class PlaybackEngine(
                 keys = songs.map { it.key },
                 index = _index.value,
                 positionMs = _position.value,
+                albumQueue = _albumQueue.value,
             ),
         )
     }

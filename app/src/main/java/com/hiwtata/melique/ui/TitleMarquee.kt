@@ -76,7 +76,7 @@ fun ScrollingTitle(
     val thresholdPx = with(density) { THRESHOLD_DP.dp.toPx() }
     val speedPxPerSec = with(density) { SPEED_DP_PER_SEC.dp.toPx() }
     var viewportPx by remember { mutableFloatStateOf(0f) }
-    var textPx by remember(text) { mutableFloatStateOf(0f) }
+    var textPx by remember { mutableFloatStateOf(0f) }
     val layout = TitleMarquee(viewportPx, textPx, thresholdPx)
     val offset = remember(text) { Animatable(0f) }
 

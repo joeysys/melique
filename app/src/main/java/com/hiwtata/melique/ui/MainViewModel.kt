@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +75,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val shuffleEnabled = engine.shuffleEnabled
     val repeatMode = engine.repeatMode
     val sleepUntilTrackEnds = engine.sleepUntilTrackEnds
+    val albumQueue = engine.albumQueue
 
     private val _selecting = MutableStateFlow(false)
     val selecting: StateFlow<Boolean> = _selecting.asStateFlow()
@@ -110,6 +113,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 tell(failure.message)
                 scheduleLibraryRefresh()
             }
+        }
+        viewModelScope.launch {
+            combine(engine.queue, engine.index) { songs, index -> songs.getOrNull(index)?.key }
+                .distinctUntilChanged()
+                .collect { currentKey ->
+                    val gesture = _deleteGesture.value ?: return@collect
+                    if (shouldClearDeleteGesture(gesture.songKey, currentKey)) {
+                        clearDeleteGesture()
+                    }
+                }
         }
     }
 
@@ -200,14 +213,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggle() = engine.toggle()
 
     fun toggleShuffle() {
-        tell(text(if (engine.toggleShuffle()) R.string.shuffle_on_toast else R.string.shuffle_off_toast))
+        val on = engine.toggleShuffle()
+        tell(
+            text(
+                when {
+                    on && engine.albumQueue.value -> R.string.shuffle_albums_toast
+                    on -> R.string.shuffle_on_toast
+                    else -> R.string.shuffle_off_toast
+                },
+            ),
+        )
     }
 
     fun cycleRepeat() {
         tell(
             when (engine.cycleRepeat()) {
                 Player.REPEAT_MODE_ALL -> text(R.string.repeat_all)
-                Player.REPEAT_MODE_ONE -> text(R.string.repeat_one)
+                Player.REPEAT_MODE_ONE -> text(
+                    if (engine.albumQueue.value) R.string.repeat_album else R.string.repeat_one,
+                )
                 else -> text(R.string.repeat_off_toast)
             },
         )
@@ -222,7 +246,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun songAfterAlbumDelete(): Song? {
         val keys = _deleteGesture.value?.albumSongs?.map { it.key }?.toSet() ?: return null
         if (keys.isEmpty()) return null
-        val next = engine.capture().removing(keys)
+        val next = engine.capture().removing(keys, engine.effectiveAlbumOrder)
         if (!next.playWhenReady) return null
         return next.songs.getOrNull(next.index)
     }
@@ -240,13 +264,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun playSong(song: Song, pool: List<Song>) {
         if (pool.isEmpty()) return
         val index = pool.indexOfFirst { it.key == song.key }.coerceAtLeast(0)
-        engine.playQueue(pool, index, text(R.string.songs))
+        engine.playQueue(pool, index, text(R.string.songs), albumQueue = false)
         _playerOpen.value = true
     }
 
     fun playAlbum(album: AlbumGroup) {
         if (album.songs.isEmpty()) return
-        engine.playQueue(album.songs, 0, album.title)
+        engine.playQueue(album.songs, 0, album.title, albumQueue = true)
         _playerOpen.value = true
     }
 
@@ -256,7 +280,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             tell(text(R.string.no_matches))
             return
         }
-        engine.playQueue(songs, 0, quickTitle(allow, mode))
+        engine.playQueue(songs, 0, quickTitle(allow, mode), albumQueue = mode == QueueMode.ALBUM_SHUFFLE)
         _playerOpen.value = true
     }
 
@@ -304,16 +328,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelDeleteGesture() {
         if (_deleteGesture.value == null) return
-        _deleteGesture.value = null
+        clearDeleteGesture()
         tell(text(R.string.delete_cancelled))
+    }
+
+    fun clearDeleteGesture() {
+        _deleteGesture.value = null
     }
 
     fun undo() {
         viewModelScope.launch {
+            val token = musicApp.trash.batches.value.lastOrNull()?.token
             val restored = musicApp.trash.undoLatest() ?: return@launch
             restored.onSuccess { songs ->
                 bumpScan()
-                engine.insertAfterCurrent(songs)
+                val rollback = token?.let { t -> deleteRollbacks.find { it.token == t } }
+                if (token != null) deleteRollbacks.removeAll { it.token == token }
+                val live = engine.capture()
+                if (rollback != null &&
+                    live.index == rollback.next.index &&
+                    live.songs.map { it.key } == rollback.next.songs.map { it.key }
+                ) {
+                    val restoredByKey = songs.associateBy { it.key }
+                    val snap = rollback.snap.copy(
+                        songs = rollback.snap.songs.map { restoredByKey[it.key] ?: it },
+                    )
+                    engine.restore(snap.keepingLivePlayback(live))
+                } else {
+                    engine.insertAfterCurrent(songs)
+                }
                 _library.update { current -> (current + songs).distinctBy { it.key } }
                 tell(text(R.string.undone))
                 scheduleLibraryRefresh()
@@ -331,7 +374,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             tell(text(R.string.delete_cancelled))
             return
         }
-        val next = engine.capture().removing(pending.keys)
+        val next = engine.capture().removing(pending.keys, engine.effectiveAlbumOrder)
         engine.releaseFileHandles()
         engine.restore(next)
         _library.update { current -> current.filter { it.key !in pending.keys } }
@@ -370,7 +413,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         bumpScan()
         val keys = songs.map { it.key }.toSet()
         val snap = engine.capture()
-        val next = snap.removing(keys)
+        val next = snap.removing(keys, engine.effectiveAlbumOrder)
         rememberDeleteRollback(token, snap, next)
         engine.releaseFileHandles()
         engine.restore(next)
@@ -496,6 +539,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 positionMs = session.positionMs,
                 playWhenReady = false,
                 title = session.title.ifBlank { text(R.string.resume) },
+                albumQueue = session.albumQueue,
             ),
         )
     }

@@ -55,6 +55,7 @@ data class SessionState(
     val keys: List<String> = emptyList(),
     val index: Int = 0,
     val positionMs: Long = 0L,
+    val albumQueue: Boolean = false,
 )
 
 data class PlaySnap(
@@ -63,6 +64,7 @@ data class PlaySnap(
     val positionMs: Long,
     val playWhenReady: Boolean,
     val title: String,
+    val albumQueue: Boolean = false,
 )
 
 fun List<Song>.toAlbums(context: Context): List<AlbumGroup> {

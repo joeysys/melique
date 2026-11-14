@@ -1,12 +1,20 @@
 package com.hiwtata.melique
 
 import com.hiwtata.melique.data.Disposition
+import com.hiwtata.melique.data.NO_TRACK
 import com.hiwtata.melique.data.PlaySnap
 import com.hiwtata.melique.data.QueueBuilder
 import com.hiwtata.melique.data.QueueMode
 import com.hiwtata.melique.data.Song
+import com.hiwtata.melique.data.albumKeysInOrder
+import com.hiwtata.melique.data.albumNeighbor
+import com.hiwtata.melique.data.albumOrderPermutation
+import com.hiwtata.melique.data.albumSpanAt
+import com.hiwtata.melique.data.coverStackLayers
 import com.hiwtata.melique.data.keepingLivePlayback
 import com.hiwtata.melique.data.removing
+import com.hiwtata.melique.data.shuffledAlbumKeys
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -126,6 +134,133 @@ class QueueTest {
         assertEquals(0, restored.index)
         assertEquals(2_200L, restored.positionMs)
         assertEquals(false, restored.playWhenReady)
+    }
+
+    @Test
+    fun albumSpanCoversContiguousTracks() {
+        val songs = listOf(
+            song("a1", "A", 1),
+            song("a2", "A", 2),
+            song("b1", "B", 1),
+        )
+        val span = albumSpanAt(songs, 1)!!
+        assertEquals(0, span.start)
+        assertEquals(2, span.endExclusive)
+        assertEquals(2, span.size)
+        assertEquals(listOf("A", "B"), albumKeysInOrder(songs))
+    }
+
+    @Test
+    fun albumNeighborStaysInsideAlbumUntilTheLastTrack() {
+        val songs = listOf(
+            song("a1", "A", 1),
+            song("a2", "A", 2),
+            song("b1", "B", 1),
+            song("b2", "B", 2),
+        )
+        val order = listOf("A", "B")
+        assertEquals(1, albumNeighbor(songs, 0, forward = true, order, repeatOne = false, repeatAll = false))
+        assertEquals(2, albumNeighbor(songs, 1, forward = true, order, repeatOne = false, repeatAll = false))
+        assertEquals(0, albumNeighbor(songs, 1, forward = false, order, repeatOne = false, repeatAll = false))
+        assertEquals(NO_TRACK, albumNeighbor(songs, 3, forward = true, order, repeatOne = false, repeatAll = false))
+    }
+
+    @Test
+    fun albumRepeatOneLoopsTheCurrentAlbum() {
+        val songs = listOf(
+            song("a1", "A", 1),
+            song("a2", "A", 2),
+            song("b1", "B", 1),
+        )
+        val order = listOf("A", "B")
+        assertEquals(0, albumNeighbor(songs, 1, forward = true, order, repeatOne = true, repeatAll = false))
+        assertEquals(1, albumNeighbor(songs, 0, forward = false, order, repeatOne = true, repeatAll = false))
+    }
+
+    @Test
+    fun albumRepeatAllWrapsToTheFirstAlbum() {
+        val songs = listOf(
+            song("a1", "A", 1),
+            song("b1", "B", 1),
+        )
+        val order = listOf("A", "B")
+        assertEquals(0, albumNeighbor(songs, 1, forward = true, order, repeatOne = false, repeatAll = true))
+        assertEquals(1, albumNeighbor(songs, 0, forward = false, order, repeatOne = false, repeatAll = true))
+    }
+
+    @Test
+    fun shuffledAlbumKeysKeepTheCurrentAlbumFirst() {
+        val keys = listOf("A", "B", "C")
+        val shuffled = shuffledAlbumKeys(keys, current = "B", random = Random(4))
+        assertEquals("B", shuffled.first())
+        assertEquals(setOf("A", "B", "C"), shuffled.toSet())
+    }
+
+    @Test
+    fun albumOrderPermutationGroupsAlbumsInGivenOrder() {
+        val songs = listOf(
+            song("a1", "A", 1),
+            song("a2", "A", 2),
+            song("b1", "B", 1),
+            song("c1", "C", 1),
+        )
+        assertArrayEquals(
+            intArrayOf(2, 0, 1, 3),
+            albumOrderPermutation(songs, listOf("B", "A", "C")),
+        )
+        assertArrayEquals(
+            intArrayOf(0, 1, 2, 3),
+            albumOrderPermutation(songs, emptyList()),
+        )
+    }
+
+    @Test
+    fun albumOrderPermutationToleratesDuplicatesAndMissingKeys() {
+        val songs = listOf(song("a1", "A", 1), song("b1", "B", 1), song("c1", "C", 1))
+        assertArrayEquals(
+            intArrayOf(1, 0, 2),
+            albumOrderPermutation(songs, listOf("B", "A", "B")),
+        )
+        assertArrayEquals(
+            intArrayOf(1, 0, 2),
+            albumOrderPermutation(songs, listOf("B", "X", "A")),
+        )
+    }
+
+    @Test
+    fun removingCurrentInAlbumQueueFollowsAlbumOrder() {
+        val songs = listOf(
+            song("a1", "A", 1),
+            song("a2", "A", 2),
+            song("b1", "B", 1),
+            song("c1", "C", 1),
+        )
+        val snap = PlaySnap(
+            songs, index = 0, positionMs = 3_000, playWhenReady = true,
+            title = "Queue", albumQueue = true,
+        )
+        val next = snap.removing(setOf("a1", "a2"), albumOrder = listOf("A", "C", "B"))
+        assertEquals("c1", next.songs[next.index].key)
+        assertTrue(next.playWhenReady)
+    }
+
+    @Test
+    fun removingLastAlbumInOrderStopsPlayback() {
+        val songs = listOf(song("a1", "A", 1), song("b1", "B", 1))
+        val snap = PlaySnap(
+            songs, index = 1, positionMs = 0, playWhenReady = true,
+            title = "Queue", albumQueue = true,
+        )
+        val next = snap.removing(setOf("b1"), albumOrder = listOf("A", "B"))
+        assertEquals(false, next.playWhenReady)
+    }
+
+    @Test
+    fun coverStackOnlyInAlbumQueueWithMultipleTracks() {
+        assertEquals(0, coverStackLayers(albumTrackCount = 4, albumQueue = false))
+        assertEquals(0, coverStackLayers(albumTrackCount = 1, albumQueue = true))
+        assertEquals(1, coverStackLayers(albumTrackCount = 2, albumQueue = true))
+        assertEquals(2, coverStackLayers(albumTrackCount = 5, albumQueue = true))
     }
 
     private fun song(key: String, albumKey: String = key, track: Int = 1) = Song(

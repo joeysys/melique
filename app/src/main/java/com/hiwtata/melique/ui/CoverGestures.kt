@@ -76,3 +76,7 @@ fun shouldCloseQueue(dy: Float, vy: Float, threshold: Float, fling: Float = 1200
         else -> dy >= threshold
     }
 }
+
+/** Delete overlay is tied to one song. A different current track drops it. */
+fun shouldClearDeleteGesture(gestureSongKey: String?, currentSongKey: String?): Boolean =
+    gestureSongKey != null && gestureSongKey != currentSongKey

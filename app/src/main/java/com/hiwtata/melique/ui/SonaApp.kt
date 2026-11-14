@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
@@ -62,7 +63,7 @@ fun SonaApp(vm: MainViewModel) {
     val audioGranted by vm.audioGranted.collectAsStateWithLifecycle()
     val playing by vm.isPlaying.collectAsStateWithLifecycle()
     val playerOpen by vm.playerOpen.collectAsStateWithLifecycle()
-    var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     val cache = remember { ArtCache(context) }
 
@@ -108,12 +109,17 @@ fun SonaApp(vm: MainViewModel) {
         window.screenWidthDp.toFloat(),
         window.screenHeightDp.toFloat(),
     )
-    val barsDark = playerOpen || windowLandscape || isSystemInDarkTheme()
     val activity = context as ComponentActivity
-    val orientation = if (playerOpen) {
-        ActivityInfo.SCREEN_ORIENTATION_SENSOR
-    } else {
-        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    val lockReliable = orientationLockReliable(
+        window.smallestScreenWidthDp,
+        activity.isInMultiWindowMode,
+    )
+    val coverLibrary = coverLibraryWhileLeavingPlayer(windowLandscape, lockReliable)
+    val barsDark = playerOpen || coverLibrary || isSystemInDarkTheme()
+    val orientation = when {
+        playerOpen -> ActivityInfo.SCREEN_ORIENTATION_USER
+        lockReliable -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     SideEffect {
         if (activity.requestedOrientation != orientation) {
@@ -170,7 +176,7 @@ fun SonaApp(vm: MainViewModel) {
                 }
                 }
             }
-            if (windowLandscape) {
+            if (coverLibrary) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -178,7 +184,7 @@ fun SonaApp(vm: MainViewModel) {
                         .consumeTouches(),
                 )
             }
-            if (playerOpen || windowLandscape) {
+            if (playerOpen) {
                 PlayerPane(vm = vm)
             }
             if (sheet == Sheet.Quick) {
