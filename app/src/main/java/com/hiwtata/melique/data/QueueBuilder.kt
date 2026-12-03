@@ -9,11 +9,17 @@ object QueueBuilder {
         allow: Set<Disposition>?,
         mode: QueueMode,
         random: Random = Random,
+        skipAccompaniment: Boolean = false,
     ): List<Song> {
-        val filtered = if (allow == null) {
+        var filtered = if (allow == null) {
             songs
         } else {
             songs.filter { (marks[it.key] ?: Disposition.NONE) in allow }
+        }
+        if (skipAccompaniment) {
+            filtered = filtered.filterNot {
+                looksLikeAccompaniment(it.title, accompanimentFileName(it.path))
+            }
         }
         return when (mode) {
             QueueMode.SONG_SHUFFLE -> filtered.shuffled(random)

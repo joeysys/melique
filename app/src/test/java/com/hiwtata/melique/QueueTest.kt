@@ -12,10 +12,12 @@ import com.hiwtata.melique.data.albumOrderPermutation
 import com.hiwtata.melique.data.albumSpanAt
 import com.hiwtata.melique.data.coverStackLayers
 import com.hiwtata.melique.data.keepingLivePlayback
+import com.hiwtata.melique.data.looksLikeAccompaniment
 import com.hiwtata.melique.data.removing
 import com.hiwtata.melique.data.shuffledAlbumKeys
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -256,6 +258,79 @@ class QueueTest {
     }
 
     @Test
+    fun looksLikeAccompanimentDetectsBackingTracksNotOrdinaryTitles() {
+        assertTrue(looksLikeAccompaniment("晴天 (伴奏)", "晴天.mp3"))
+        assertTrue(looksLikeAccompaniment("晴天", "晴天_伴奏.mp3"))
+        assertTrue(looksLikeAccompaniment("Love (Instrumental)", "Love.mp3"))
+        assertTrue(looksLikeAccompaniment("Love [Inst]", "Love.mp3"))
+        assertTrue(looksLikeAccompaniment("Love Inst.", "Love.mp3"))
+        assertTrue(looksLikeAccompaniment("夜曲", "夜曲_inst.flac"))
+        assertTrue(looksLikeAccompaniment("Karaoke", "track.mp3"))
+        assertTrue(looksLikeAccompaniment("Off Vocal", "track.mp3"))
+        assertFalse(looksLikeAccompaniment("Instant Crush", "Instant Crush.mp3"))
+        assertFalse(looksLikeAccompaniment("Instead", "Instead.mp3"))
+        assertFalse(looksLikeAccompaniment("Night in Tunisia", "01 Night in Tunisia.mp3"))
+        assertFalse(looksLikeAccompaniment("晴天", "晴天.mp3"))
+        assertFalse(looksLikeAccompaniment("纯音乐", "piano.mp3"))
+        assertFalse(looksLikeAccompaniment("间奏", "interlude.mp3"))
+        assertFalse(looksLikeAccompaniment("前奏", "intro.mp3"))
+        assertFalse(looksLikeAccompaniment("TV Size", "op.mp3"))
+    }
+
+    @Test
+    fun skipAccompanimentOffKeepsBackingTracks() {
+        val songs = listOf(
+            song("vocal", title = "晴天"),
+            song("back", title = "晴天 (伴奏)"),
+        )
+        val withFlag = QueueBuilder.build(
+            songs, emptyMap(), allow = null, mode = QueueMode.SONG_SHUFFLE,
+            random = Random(1), skipAccompaniment = false,
+        )
+        val defaulted = QueueBuilder.build(
+            songs, emptyMap(), allow = null, mode = QueueMode.SONG_SHUFFLE,
+            random = Random(1),
+        )
+        assertEquals(setOf("vocal", "back"), withFlag.map { it.key }.toSet())
+        assertEquals(withFlag.map { it.key }, defaulted.map { it.key })
+    }
+
+    @Test
+    fun skipAccompanimentDropsBackingTracksBeforeAlbumShuffle() {
+        val songs = listOf(
+            song("a2", "A", track = 2, title = "Two"),
+            song("a1", "A", track = 1, title = "One"),
+            song("a1b", "A", track = 3, title = "One (伴奏)"),
+            song("b1", "B", track = 1, title = "Blue"),
+            song("k1", "K", track = 1, title = "Karaoke (伴奏)"),
+        )
+        val queue = QueueBuilder.build(
+            songs, emptyMap(), allow = null, mode = QueueMode.ALBUM_SHUFFLE,
+            random = Random(2), skipAccompaniment = true,
+        )
+        assertEquals(setOf("a1", "a2", "b1"), queue.map { it.key }.toSet())
+        assertEquals(listOf("a1", "a2"), queue.filter { it.albumKey == "A" }.map { it.key })
+    }
+
+    @Test
+    fun skipAccompanimentIgnoresAlbumName() {
+        val songs = listOf(
+            song(
+                "tune",
+                albumKey = "inst-album",
+                title = "Night in Tunisia",
+                album = "The Instrumentals",
+                path = "/music/The Instrumentals/01 Night in Tunisia.mp3",
+            ),
+        )
+        val queue = QueueBuilder.build(
+            songs, emptyMap(), allow = null, mode = QueueMode.SONG_SHUFFLE,
+            random = Random(1), skipAccompaniment = true,
+        )
+        assertEquals(listOf("tune"), queue.map { it.key })
+    }
+
+    @Test
     fun coverStackOnlyInAlbumQueueWithMultipleTracks() {
         assertEquals(0, coverStackLayers(albumTrackCount = 4, albumQueue = false))
         assertEquals(0, coverStackLayers(albumTrackCount = 1, albumQueue = true))
@@ -263,18 +338,25 @@ class QueueTest {
         assertEquals(2, coverStackLayers(albumTrackCount = 5, albumQueue = true))
     }
 
-    private fun song(key: String, albumKey: String = key, track: Int = 1) = Song(
+    private fun song(
+        key: String,
+        albumKey: String = key,
+        track: Int = 1,
+        title: String = key,
+        album: String = albumKey,
+        path: String = "/music/$key.mp3",
+    ) = Song(
         id = key.hashCode().toLong(),
         key = key,
-        title = key,
+        title = title,
         artist = "artist",
-        album = albumKey,
+        album = album,
         albumKey = albumKey,
         albumId = 1,
         durationMs = 180_000,
         track = track,
         disc = 1,
         uriString = "content://test/$key",
-        path = "/music/$key.mp3",
+        path = path,
     )
 }

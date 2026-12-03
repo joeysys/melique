@@ -64,6 +64,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val playerOpen: StateFlow<Boolean> = _playerOpen.asStateFlow()
 
     val marks = musicApp.store.marks
+    val skipAccompaniment = musicApp.store.skipAccompaniment
     val trashBatches = musicApp.trash.batches
     val queue = engine.queue
     val queueIndex = engine.index
@@ -273,8 +274,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _playerOpen.value = true
     }
 
-    fun playQuick(allow: Set<Disposition>?, mode: QueueMode) {
-        val songs = QueueBuilder.build(_library.value, marks.value, allow, mode)
+    fun setSkipAccompaniment(enabled: Boolean) = musicApp.store.setSkipAccompaniment(enabled)
+
+    fun playQuick(allow: Set<Disposition>?, mode: QueueMode, skipAccompaniment: Boolean = false) {
+        val songs = QueueBuilder.build(
+            _library.value,
+            marks.value,
+            allow,
+            mode,
+            skipAccompaniment = skipAccompaniment,
+        )
         if (songs.isEmpty()) {
             tell(text(R.string.no_matches))
             return

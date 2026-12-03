@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -72,6 +73,9 @@ import kotlin.math.hypot
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hiwtata.melique.data.Disposition
 import com.hiwtata.melique.data.QueueMode
+import com.hiwtata.melique.data.Song
+import com.hiwtata.melique.data.accompanimentFileName
+import com.hiwtata.melique.data.looksLikeAccompaniment
 import com.hiwtata.melique.data.TrashBatch
 import com.hiwtata.melique.data.TrashManager
 import com.hiwtata.melique.ui.theme.Card
@@ -168,10 +172,18 @@ internal fun Modifier.consumeTouches(onClick: () -> Unit = {}): Modifier {
 fun QuickSheet(vm: MainViewModel, onDismiss: () -> Unit) {
     val colors = LocalLibraryColors.current
     var mode by remember { mutableStateOf(QueueMode.ALBUM_SHUFFLE) }
+    val skipAccompaniment by vm.skipAccompaniment.collectAsStateWithLifecycle()
     val library by vm.library.collectAsStateWithLifecycle()
     val marks by vm.marks.collectAsStateWithLifecycle()
-    val liveMarks = remember(library, marks) {
-        val keys = library.map { it.key }.toSet()
+    val pool = remember(library, skipAccompaniment) {
+        if (skipAccompaniment) {
+            library.filterNot { looksLikeAccompaniment(it.title, accompanimentFileName(it.path)) }
+        } else {
+            library
+        }
+    }
+    val liveMarks = remember(pool, marks) {
+        val keys = pool.map { it.key }.toSet()
         marks.filterKeys { it in keys }
     }
     SheetFrame(
@@ -181,9 +193,10 @@ fun QuickSheet(vm: MainViewModel, onDismiss: () -> Unit) {
         titleColor = colors.onBackground,
         hint = colors.onBackground.copy(alpha = 0.2f),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ModeChip(stringResource(R.string.album_shuffle), mode == QueueMode.ALBUM_SHUFFLE) { mode = QueueMode.ALBUM_SHUFFLE }
             ModeChip(stringResource(R.string.song_shuffle), mode == QueueMode.SONG_SHUFFLE) { mode = QueueMode.SONG_SHUFFLE }
+            ModeChip(stringResource(R.string.skip_accompaniment), skipAccompaniment) { vm.setSkipAccompaniment(!skipAccompaniment) }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -192,12 +205,12 @@ fun QuickSheet(vm: MainViewModel, onDismiss: () -> Unit) {
             fontSize = 12.sp,
         )
         Spacer(Modifier.height(14.dp))
-        quickRows(library.size, liveMarks).forEach { row ->
+        quickRows(pool, liveMarks).forEach { row ->
             QuickRow(
                 title = row.title,
                 count = row.count,
                 onPlay = {
-                    vm.playQuick(row.allow, mode)
+                    vm.playQuick(row.allow, mode, skipAccompaniment)
                     onDismiss()
                 },
             )
@@ -208,13 +221,12 @@ fun QuickSheet(vm: MainViewModel, onDismiss: () -> Unit) {
 private data class QuickRowModel(val title: String, val allow: Set<Disposition>?, val count: Int)
 
 @Composable
-private fun quickRows(total: Int, marks: Map<String, Disposition>): List<QuickRowModel> {
-    val counts = marks.values.groupingBy { it }.eachCount()
-    val pending = counts[Disposition.PENDING] ?: 0
-    val keep = counts[Disposition.KEEP] ?: 0
-    val none = (total - pending - keep).coerceAtLeast(0)
+private fun quickRows(songs: List<Song>, marks: Map<String, Disposition>): List<QuickRowModel> {
+    val pending = songs.count { marks[it.key] == Disposition.PENDING }
+    val keep = songs.count { marks[it.key] == Disposition.KEEP }
+    val none = (songs.size - pending - keep).coerceAtLeast(0)
     return listOf(
-        QuickRowModel(stringResource(R.string.all), null, total),
+        QuickRowModel(stringResource(R.string.all), null, songs.size),
         QuickRowModel(stringResource(R.string.unmarked), setOf(Disposition.NONE), none),
         QuickRowModel(stringResource(R.string.pending), setOf(Disposition.PENDING), pending),
         QuickRowModel(stringResource(R.string.keep), setOf(Disposition.KEEP), keep),

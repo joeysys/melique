@@ -38,6 +38,7 @@
     <string name="quick_playlists">Quick playlists</string>
     <string name="album_shuffle">Album shuffle</string>
     <string name="song_shuffle">Song shuffle</string>
+    <string name="skip_accompaniment">Skip accompaniment</string>
     <string name="album_shuffle_hint">Albums are shuffled. Tracks stay in order inside each album.</string>
     <string name="song_shuffle_hint">All songs are shuffled.</string>
     <string name="all">All</string>

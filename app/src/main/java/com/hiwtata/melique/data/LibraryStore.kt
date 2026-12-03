@@ -18,6 +18,9 @@ class LibraryStore(context: Context) {
     private val _playlists = MutableStateFlow<List<SavedPlaylist>>(emptyList())
     val playlists: StateFlow<List<SavedPlaylist>> = _playlists.asStateFlow()
 
+    private val _skipAccompaniment = MutableStateFlow(false)
+    val skipAccompaniment: StateFlow<Boolean> = _skipAccompaniment.asStateFlow()
+
     private var session = SessionState()
 
     init {
@@ -70,6 +73,14 @@ class LibraryStore(context: Context) {
         }
     }
 
+    fun setSkipAccompaniment(enabled: Boolean) {
+        synchronized(lock) {
+            if (_skipAccompaniment.value == enabled) return
+            _skipAccompaniment.value = enabled
+            persistLocked()
+        }
+    }
+
     private fun uniqueName(name: String): String {
         val existing = _playlists.value.map { it.name }.toSet()
         if (name !in existing) return name
@@ -90,6 +101,7 @@ class LibraryStore(context: Context) {
                     if (parsed != null && parsed != Disposition.NONE) marks[key] = parsed
                 }
                 _marks.value = marks
+                _skipAccompaniment.value = root.optBoolean("skipAccompaniment")
                 val lists = root.optJSONArray("playlists") ?: JSONArray()
                 _playlists.value = buildList {
                     for (i in 0 until lists.length()) {
@@ -123,6 +135,7 @@ class LibraryStore(context: Context) {
             } catch (_: Exception) {
                 _marks.value = emptyMap()
                 _playlists.value = emptyList()
+                _skipAccompaniment.value = false
                 session = SessionState()
             }
         }
@@ -144,6 +157,7 @@ class LibraryStore(context: Context) {
             )
         }
         root.put("playlists", lists)
+        root.put("skipAccompaniment", _skipAccompaniment.value)
         val keys = JSONArray()
         session.keys.forEach { keys.put(it) }
         root.put(
