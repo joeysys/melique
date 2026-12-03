@@ -142,7 +142,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closePlayer() {
         _playerOpen.value = false
-        _selecting.value = false
         _deleteGesture.value = null
     }
 
