@@ -166,13 +166,11 @@ fun SonaApp(vm: MainViewModel) {
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    if (!playerOpen) {
-                        MiniPlayer(
-                            vm = vm,
-                            onOpen = vm::openPlayer,
-                            modifier = Modifier.navigationBarsPadding(),
-                        )
-                    }
+                    MiniPlayer(
+                        vm = vm,
+                        onOpen = vm::openPlayer,
+                        modifier = Modifier.navigationBarsPadding(),
+                    )
                 }
                 }
             }
